@@ -23,26 +23,67 @@ import (
 
 // Router handles HTTP API routing
 type Router struct {
-	mux          *http.ServeMux
-	scanStore    map[string]*models.ScanResult
-	profileStore map[string]*models.CheckProfile
-	mu           sync.RWMutex
+	mux             *http.ServeMux
+	scanStore       map[string]*models.ScanResult
+	profileStore    map[string]*models.CheckProfile
+	customRuleStore map[string]models.CheckRule // ID → rule
+	mu              sync.RWMutex
+	customRuleMu    sync.RWMutex
 }
+
+const customRulesFile = "custom-rules.json"
 
 // NewRouter creates a new API router
 func NewRouter() *Router {
 	r := &Router{
-		mux:          http.NewServeMux(),
-		scanStore:    make(map[string]*models.ScanResult),
-		profileStore: make(map[string]*models.CheckProfile),
+		mux:             http.NewServeMux(),
+		scanStore:       make(map[string]*models.ScanResult),
+		profileStore:    make(map[string]*models.CheckProfile),
+		customRuleStore: make(map[string]models.CheckRule),
 	}
+	r.loadCustomRules()
 	r.setupRoutes()
 	return r
+}
+
+// loadCustomRules loads custom rules from the JSON file
+func (r *Router) loadCustomRules() {
+	data, err := os.ReadFile(customRulesFile)
+	if err != nil {
+		return // file doesn't exist yet, that's OK
+	}
+	var rules []models.CheckRule
+	if err := json.Unmarshal(data, &rules); err != nil {
+		return
+	}
+	r.customRuleMu.Lock()
+	for _, rule := range rules {
+		r.customRuleStore[rule.ID] = rule
+	}
+	r.customRuleMu.Unlock()
+}
+
+// saveCustomRules persists custom rules to the JSON file
+func (r *Router) saveCustomRules() {
+	r.customRuleMu.RLock()
+	rules := make([]models.CheckRule, 0, len(r.customRuleStore))
+	for _, rule := range r.customRuleStore {
+		rules = append(rules, rule)
+	}
+	r.customRuleMu.RUnlock()
+
+	data, err := json.MarshalIndent(rules, "", "  ")
+	if err != nil {
+		return
+	}
+	os.WriteFile(customRulesFile, data, 0644)
 }
 
 func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/rules/builtin", r.handleBuiltinRules)
 	r.mux.HandleFunc("/api/rules/parse-md", r.handleParseMdRules)
+	r.mux.HandleFunc("/api/rules/custom", r.handleCustomRules)
+	r.mux.HandleFunc("/api/rules/custom/", r.handleCustomRuleByID)
 	r.mux.HandleFunc("/api/rules/update", r.handleUpdateRule)
 	r.mux.HandleFunc("/api/scan", r.handleScan)
 	r.mux.HandleFunc("/api/project/detect", r.handleDetectProject)
@@ -108,7 +149,7 @@ func (r *Router) handleBuiltinRules(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, builtinRules)
 }
 
-// POST /api/rules/parse-md
+// POST /api/rules/parse-md — 解析 MD 文档并持久化存储规则
 func (r *Router) handleParseMdRules(w http.ResponseWriter, req *http.Request) {
 	if req.Method != "POST" {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -127,7 +168,75 @@ func (r *Router) handleParseMdRules(w http.ResponseWriter, req *http.Request) {
 	}
 
 	result := rules.ParseMdRules(request.Content, request.Name)
+
+	// 持久化存储解析出的规则到后端
+	if result.Success && len(result.Rules) > 0 {
+		r.customRuleMu.Lock()
+		for _, rule := range result.Rules {
+			r.customRuleStore[rule.ID] = rule
+		}
+		r.customRuleMu.Unlock()
+		r.saveCustomRules()
+	}
+
 	writeJSON(w, http.StatusOK, result)
+}
+
+// GET /api/rules/custom — 获取所有自定义规则
+// DELETE /api/rules/custom — 删除所有自定义规则
+func (r *Router) handleCustomRules(w http.ResponseWriter, req *http.Request) {
+	switch req.Method {
+	case "GET":
+		r.customRuleMu.RLock()
+		rules := make([]models.CheckRule, 0, len(r.customRuleStore))
+		for _, rule := range r.customRuleStore {
+			rules = append(rules, rule)
+		}
+		r.customRuleMu.RUnlock()
+		writeJSON(w, http.StatusOK, rules)
+
+	case "DELETE":
+		r.customRuleMu.Lock()
+		r.customRuleStore = make(map[string]models.CheckRule)
+		r.customRuleMu.Unlock()
+		r.saveCustomRules()
+		writeJSON(w, http.StatusOK, map[string]string{"message": "All custom rules deleted"})
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}
+
+// GET    /api/rules/custom/{id} — 获取单条自定义规则
+// DELETE /api/rules/custom/{id} — 删除单条自定义规则
+func (r *Router) handleCustomRuleByID(w http.ResponseWriter, req *http.Request) {
+	id := strings.TrimPrefix(req.URL.Path, "/api/rules/custom/")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "Rule ID is required")
+		return
+	}
+
+	switch req.Method {
+	case "GET":
+		r.customRuleMu.RLock()
+		rule, exists := r.customRuleStore[id]
+		r.customRuleMu.RUnlock()
+		if !exists {
+			writeError(w, http.StatusNotFound, "Rule not found: "+id)
+			return
+		}
+		writeJSON(w, http.StatusOK, rule)
+
+	case "DELETE":
+		r.customRuleMu.Lock()
+		delete(r.customRuleStore, id)
+		r.customRuleMu.Unlock()
+		r.saveCustomRules()
+		writeJSON(w, http.StatusOK, map[string]string{"message": "Rule deleted: " + id})
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
 }
 
 // PUT /api/rules/update
@@ -206,13 +315,26 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 	var applicableRules []models.CheckRule
 	builtinRules := rules.GetBuiltinRules()
 
+	// 从后端持久化存储加载自定义规则
+	r.customRuleMu.RLock()
+	customRules := make([]models.CheckRule, 0, len(r.customRuleStore))
+	for _, rule := range r.customRuleStore {
+		customRules = append(customRules, rule)
+	}
+	r.customRuleMu.RUnlock()
+
 	if len(scanReq.RuleIDs) > 0 {
-		// Filter by specified rule IDs
+		// Filter by specified rule IDs (check both builtin and stored custom rules)
 		ruleIDSet := make(map[string]bool)
 		for _, id := range scanReq.RuleIDs {
 			ruleIDSet[id] = true
 		}
 		for _, rule := range builtinRules {
+			if ruleIDSet[rule.ID] {
+				applicableRules = append(applicableRules, rule)
+			}
+		}
+		for _, rule := range customRules {
 			if ruleIDSet[rule.ID] {
 				applicableRules = append(applicableRules, rule)
 			}
@@ -229,9 +351,9 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 				ruleIDSet[id] = true
 			}
 
-			for _, rule := range builtinRules {
+			checkRule := func(rule models.CheckRule) {
 				if !ruleIDSet[rule.ID] {
-					continue
+					return
 				}
 				// Apply category filter
 				if len(profile.CategoryFilter) > 0 {
@@ -243,7 +365,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 						}
 					}
 					if !found {
-						continue
+						return
 					}
 				}
 				// Apply severity filter
@@ -256,22 +378,31 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 						}
 					}
 					if !found {
-						continue
+						return
 					}
 				}
 				applicableRules = append(applicableRules, rule)
 			}
+
+			for _, rule := range builtinRules {
+				checkRule(rule)
+			}
+			for _, rule := range customRules {
+				checkRule(rule)
+			}
 		} else {
 			applicableRules = builtinRules
+			applicableRules = append(applicableRules, customRules...)
 		}
 	} else {
-		// Use all builtin rules
+		// Use all builtin + custom rules
 		applicableRules = builtinRules
+		applicableRules = append(applicableRules, customRules...)
 	}
 
 	// Run checks
 	engine := checker.NewEngine(applicableRules)
-	issues := engine.RunChecks(absPath, fileList.Files, applicableRules)
+	issues, fileReports := engine.RunChecks(absPath, fileList.Files, applicableRules)
 
 	// Build summary
 	summary := models.IssueSummary{
@@ -296,7 +427,9 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		Duration:     duration,
 		TotalFiles:   fileList.TotalFiles,
 		ScannedFiles: len(fileList.Files),
+		AppliedRules: len(applicableRules),
 		Issues:       issues,
+		FileReports:  fileReports,
 		Summary:      summary,
 	}
 

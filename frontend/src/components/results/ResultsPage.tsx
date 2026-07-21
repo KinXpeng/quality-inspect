@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
 import {
   AlertTriangle, AlertCircle, Info, HelpCircle, Search,
-  ChevronRight, ChevronLeft, FileText, BarChart3, Filter,
+  ChevronRight, FileText, BarChart3, Filter,
   FolderOpen, X,
 } from 'lucide-react'
 import clsx from 'clsx'
+import { Pagination } from '../common'
 import {
   RULE_CATEGORY_LABELS,
   type Severity, type RuleCategory,
@@ -217,12 +218,13 @@ export default function ResultsPage() {
           </div>
         ) : (
           <div className="divide-y divide-surface-50 dark:divide-surface-800">
-            {pageIssues.map(issue => {
+            {pageIssues.map((issue, idx) => {
               const config = SEVERITY_CONFIG[issue.severity]
-              const isSelected = selectedIssue?.id === issue.id
+              const isSelected = selectedIssue?.id === issue.id && selectedIssue?.file === issue.file && selectedIssue?.line === issue.line
+              const compositeKey = `${issue.id}-${issue.file}-${issue.line}-${idx}`
               return (
                 <IssueRow
-                  key={issue.id}
+                  key={compositeKey}
                   issue={issue}
                   isSelected={isSelected}
                   onClick={() => setSelectedIssue(isSelected ? null : issue)}
@@ -233,31 +235,12 @@ export default function ResultsPage() {
         )}
 
         {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between p-4 border-t border-surface-100 dark:border-surface-800">
-            <span className="text-xs text-surface-400 dark:text-surface-500">
-              第 {currentPage + 1} / {totalPages} 页 · 共 {filtered.length} 条
-            </span>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setCurrentPage(p => Math.max(0, p - 1))}
-                disabled={currentPage === 0}
-                className="btn btn-sm btn-secondary"
-              >
-                <ChevronLeft size={14} />
-                上一页
-              </button>
-              <button
-                onClick={() => setCurrentPage(p => Math.min(totalPages - 1, p + 1))}
-                disabled={currentPage >= totalPages - 1}
-                className="btn btn-sm btn-secondary"
-              >
-                下一页
-                <ChevronRight size={14} />
-              </button>
-            </div>
-          </div>
-        )}
+        <Pagination
+          currentPage={currentPage}
+          totalPages={totalPages}
+          totalItems={filtered.length}
+          onPageChange={setCurrentPage}
+        />
       </div>
     </div>
   )

@@ -97,8 +97,19 @@ export interface ScanResult {
   duration: number
   totalFiles: number
   scannedFiles: number
+  appliedRules: number
   issues: ScanIssue[]
+  fileReports: FileReport[]
   summary: IssueSummary
+}
+
+export interface FileReport {
+  path: string
+  rulesApplied: number
+  issuesFound: number
+  bySeverity: Partial<Record<Severity, number>>
+  skippedRules: string[]
+  error?: string
 }
 
 export interface IssueSummary {

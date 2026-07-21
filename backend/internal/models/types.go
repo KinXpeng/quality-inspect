@@ -142,14 +142,26 @@ type ProjectInfo struct {
 
 // ScanResult 扫描结果
 type ScanResult struct {
-	ID          string       `json:"id"`
-	ProjectPath string       `json:"projectPath"`
-	Timestamp   string       `json:"timestamp"`
-	Duration    int64        `json:"duration"`
-	TotalFiles  int          `json:"totalFiles"`
-	ScannedFiles int         `json:"scannedFiles"`
-	Issues      []ScanIssue  `json:"issues"`
-	Summary     IssueSummary `json:"summary"`
+	ID           string        `json:"id"`
+	ProjectPath  string        `json:"projectPath"`
+	Timestamp    string        `json:"timestamp"`
+	Duration     int64         `json:"duration"`
+	TotalFiles   int           `json:"totalFiles"`
+	ScannedFiles int           `json:"scannedFiles"`
+	AppliedRules int           `json:"appliedRules"`
+	Issues       []ScanIssue   `json:"issues"`
+	FileReports  []FileReport  `json:"fileReports"`
+	Summary      IssueSummary  `json:"summary"`
+}
+
+// FileReport 文件级检查报告
+type FileReport struct {
+	Path         string            `json:"path"`
+	RulesApplied int               `json:"rulesApplied"`
+	IssuesFound  int               `json:"issuesFound"`
+	BySeverity   map[Severity]int  `json:"bySeverity"`
+	SkippedRules []string          `json:"skippedRules,omitempty"`
+	Error        string            `json:"error,omitempty"`
 }
 
 // IssueSummary 问题汇总
@@ -222,9 +234,9 @@ type ImprovementItem struct {
 
 // ScanRequest 扫描请求
 type ScanRequest struct {
-	ProjectPath string   `json:"projectPath"`
-	FileFilter  []string `json:"fileFilter,omitempty"`
-	RuleIDs     []string `json:"ruleIds,omitempty"`
+	ProjectPath string       `json:"projectPath"`
+	FileFilter  []string     `json:"fileFilter,omitempty"`
+	RuleIDs     []string     `json:"ruleIds,omitempty"`
 	ProfileID   string   `json:"profileId,omitempty"`
 }
 

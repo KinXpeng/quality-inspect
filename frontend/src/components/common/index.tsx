@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { LucideIcon } from 'lucide-react'
+import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react'
 import clsx from 'clsx'
 
 /* ============================================================
@@ -181,5 +182,88 @@ export function GradeBadge({ grade, size = 'md' }: { grade: string; size?: 'sm' 
     )}>
       {grade}
     </span>
+  )
+}
+
+/* ============================================================
+   Pagination — 分页器
+   ============================================================ */
+
+function getPageRange(current: number, total: number): (number | 'ellipsis')[] {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1)
+  }
+  const pages: (number | 'ellipsis')[] = [1]
+  const left = Math.max(2, current - 1)
+  const right = Math.min(total - 1, current + 1)
+  if (left > 2) pages.push('ellipsis')
+  for (let i = left; i <= right; i++) pages.push(i)
+  if (right < total - 1) pages.push('ellipsis')
+  pages.push(total)
+  return pages
+}
+
+export function Pagination({
+  currentPage,
+  totalPages,
+  totalItems,
+  onPageChange,
+}: {
+  currentPage: number
+  totalPages: number
+  totalItems: number
+  onPageChange: (page: number) => void
+}) {
+  if (totalPages <= 1) return null
+  const pages = getPageRange(currentPage + 1, totalPages)
+
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-3 border-t border-surface-100 dark:border-surface-800">
+      <span className="text-xs text-surface-400 dark:text-surface-500">
+        第 <span className="font-semibold text-surface-600 dark:text-surface-300">{currentPage + 1}</span> / {totalPages} 页 · 共 {totalItems} 条
+      </span>
+      <div className="flex items-center gap-1">
+        <button
+          onClick={() => onPageChange(Math.max(0, currentPage - 1))}
+          disabled={currentPage === 0}
+          className="btn btn-sm btn-secondary !px-2.5 disabled:opacity-30"
+          title="上一页"
+        >
+          <ChevronLeft size={14} />
+        </button>
+        {pages.map((page, idx) => {
+          if (page === 'ellipsis') {
+            return (
+              <span key={`ellipsis-${idx}`} className="px-1 text-surface-400 dark:text-surface-600">
+                <MoreHorizontal size={14} />
+              </span>
+            )
+          }
+          const isActive = page === currentPage + 1
+          return (
+            <button
+              key={page}
+              onClick={() => onPageChange(page - 1)}
+              className={clsx(
+                'min-w-[32px] h-8 rounded-lg text-xs font-medium transition-all duration-150',
+                isActive
+                  ? 'bg-brand-600 text-white shadow-sm'
+                  : 'text-surface-500 hover:bg-surface-100 hover:text-surface-800 dark:text-surface-400 dark:hover:bg-surface-800 dark:hover:text-surface-200',
+              )}
+            >
+              {page}
+            </button>
+          )
+        })}
+        <button
+          onClick={() => onPageChange(Math.min(totalPages - 1, currentPage + 1))}
+          disabled={currentPage >= totalPages - 1}
+          className="btn btn-sm btn-secondary !px-2.5 disabled:opacity-30"
+          title="下一页"
+        >
+          <ChevronRight size={14} />
+        </button>
+      </div>
+    </div>
   )
 }

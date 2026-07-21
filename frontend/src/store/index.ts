@@ -18,6 +18,7 @@ interface AppState {
   loadBuiltinRules: () => Promise<void>
   loadMdRules: () => Promise<void>
   addMdRules: (rules: CheckRule[], doc: RuleDocument) => void
+  deleteCustomRule: (id: string) => Promise<void>
   toggleRule: (ruleId: string) => void
   allRules: () => CheckRule[]
   enabledRules: () => CheckRule[]
@@ -100,21 +101,53 @@ export const useStore = create<AppState>((set, get) => ({
     }
   },
   loadMdRules: async () => {
-    // 从本地存储加载 MD 规则
-    const stored = localStorage.getItem('qcheck-rule-docs')
-    if (stored) {
-      const docs: RuleDocument[] = JSON.parse(stored)
-      const rules = docs.flatMap(d => d.rules)
-      set({ ruleDocuments: docs, customRules: rules })
+    // 从后端加载已持久化的自定义规则
+    try {
+      const rules = await api.getCustomRules()
+      // 按 sourceDoc 分组为 RuleDocument
+      const docMap = new Map<string, RuleDocument>()
+      for (const rule of rules) {
+        const docName = rule.sourceDoc || '未命名文档'
+        if (!docMap.has(docName)) {
+          docMap.set(docName, {
+            id: `doc-${docName}`,
+            name: docName,
+            content: '',
+            rules: [],
+            parsedAt: new Date().toISOString(),
+            version: 1,
+          })
+        }
+        docMap.get(docName)!.rules.push(rule)
+      }
+      set({
+        customRules: rules,
+        ruleDocuments: Array.from(docMap.values()),
+      })
+    } catch {
+      // 后端未连接时保持空数组
     }
   },
   addMdRules: (rules, doc) => {
+    // 规则已由后端持久化存储，前端只需更新状态
     const docs = [...get().ruleDocuments, doc]
-    localStorage.setItem('qcheck-rule-docs', JSON.stringify(docs))
     set({
       ruleDocuments: docs,
       customRules: [...get().customRules, ...rules],
     })
+  },
+  deleteCustomRule: async (id: string) => {
+    try {
+      await api.deleteCustomRule(id)
+      const customRules = get().customRules.filter(r => r.id !== id)
+      const ruleDocuments = get().ruleDocuments.map(d => ({
+        ...d,
+        rules: d.rules.filter(r => r.id !== id),
+      })).filter(d => d.rules.length > 0)
+      set({ customRules, ruleDocuments })
+    } catch (err) {
+      console.error('[QCheck] Failed to delete custom rule:', err)
+    }
   },
   toggleRule: (ruleId) => {
     const update = (rules: CheckRule[]) =>
@@ -135,6 +168,7 @@ export const useStore = create<AppState>((set, get) => ({
   scan: async (projectPath, ruleIds, profileId) => {
     set({ isScanning: true, scanResult: null, scanError: '' })
     try {
+      // 自定义规则已存储在后端，只需传 ruleIds 即可
       const result = await api.scanProject({ projectPath, ruleIds, profileId })
       set({ scanResult: result, isScanning: false })
     } catch (err) {

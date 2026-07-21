@@ -40,6 +40,7 @@ export default function RulesPage() {
   const ruleDocuments = useStore(s => s.ruleDocuments)
   const toggleRule = useStore(s => s.toggleRule)
   const addMdRules = useStore(s => s.addMdRules)
+  const deleteCustomRule = useStore(s => s.deleteCustomRule)
   const loadBuiltinRules = useStore(s => s.loadBuiltinRules)
 
   const profiles = useStore(s => s.profiles)
@@ -119,6 +120,7 @@ export default function RulesPage() {
           search={search}
           onToggle={toggleRule}
           onAddMdRules={addMdRules}
+          onDeleteRule={deleteCustomRule}
         />
       )}
       {activeTab === 'profiles' && (
@@ -236,13 +238,14 @@ function BuiltinRulesTab({
 // ============================================================
 
 function CustomMdTab({
-  rules, documents, search, onToggle, onAddMdRules,
+  rules, documents, search, onToggle, onAddMdRules, onDeleteRule,
 }: {
   rules: CheckRule[]
   documents: RuleDocument[]
   search: string
   onToggle: (id: string) => void
   onAddMdRules: (rules: CheckRule[], doc: RuleDocument) => void
+  onDeleteRule: (id: string) => Promise<void>
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
@@ -340,14 +343,10 @@ function CustomMdTab({
                   </div>
                 </div>
                 <button
-                  onClick={() => {
-                    // Remove from localStorage
-                    const stored = localStorage.getItem('qcheck-rule-docs')
-                    if (stored) {
-                      const docs: RuleDocument[] = JSON.parse(stored)
-                      const filtered = docs.filter(d => d.id !== doc.id)
-                      localStorage.setItem('qcheck-rule-docs', JSON.stringify(filtered))
-                      window.location.reload()
+                  onClick={async () => {
+                    // 删除该文档下的所有规则（调用后端 API）
+                    for (const rule of doc.rules) {
+                      await onDeleteRule(rule.id)
                     }
                   }}
                   className="btn btn-sm btn-ghost text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/30"
@@ -376,7 +375,7 @@ function CustomMdTab({
         ) : (
           <div className="divide-y divide-surface-50 dark:divide-surface-800">
             {filtered.map(rule => (
-              <RuleRow key={rule.id} rule={rule} onToggle={onToggle} showSource />
+              <RuleRow key={rule.id} rule={rule} onToggle={onToggle} showSource onDelete={onDeleteRule} />
             ))}
           </div>
         )}
@@ -585,30 +584,120 @@ function ProfilesTab({
 // ============================================================
 
 function RuleRow({
-  rule, onToggle, showSource,
+  rule, onToggle, showSource, onDelete,
 }: {
   rule: CheckRule
   onToggle: (id: string) => void
   showSource?: boolean
+  onDelete?: (id: string) => Promise<void>
 }) {
+  const [expanded, setExpanded] = useState(false)
+
   return (
-    <div className="flex items-start justify-between p-4 hover:bg-surface-50/50 transition-colors dark:hover:bg-surface-800/50">
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-sm font-medium text-surface-900 dark:text-surface-100">{rule.name}</span>
-          <span className={SEVERITY_BADGE[rule.severity]}>
-            {SEVERITY_LABELS[rule.severity]}
-          </span>
-          {showSource && rule.sourceDoc && (
-            <span className="badge badge-hint">{rule.sourceDoc}</span>
+    <div className="border-b border-surface-50 dark:border-surface-800 last:border-0">
+      <div className="flex items-start justify-between p-4 hover:bg-surface-50/50 transition-colors dark:hover:bg-surface-800/50">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={() => setExpanded(!expanded)}
+              className="flex items-center gap-1 text-surface-400 hover:text-surface-700 dark:hover:text-surface-300"
+            >
+              {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+            <span className="text-sm font-medium text-surface-900 dark:text-surface-100">{rule.name}</span>
+            <span className={SEVERITY_BADGE[rule.severity]}>
+              {SEVERITY_LABELS[rule.severity]}
+            </span>
+            {showSource && rule.sourceDoc && (
+              <span className="badge badge-hint">{rule.sourceDoc}</span>
+            )}
+            {rule.source === 'custom-md' && (
+              <span className="badge badge-brand">自定义</span>
+            )}
+          </div>
+          <p className="text-xs text-surface-400 mt-1 dark:text-surface-500">{rule.description}</p>
+          {rule.suggestion && (
+            <p className="text-xs text-surface-500 mt-1 italic dark:text-surface-400">建议：{rule.suggestion}</p>
           )}
         </div>
-        <p className="text-xs text-surface-400 mt-1 dark:text-surface-500">{rule.description}</p>
-        {rule.suggestion && (
-          <p className="text-xs text-surface-500 mt-1 italic dark:text-surface-400">建议：{rule.suggestion}</p>
-        )}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {onDelete && rule.source === 'custom-md' && (
+            <button
+              onClick={() => onDelete(rule.id)}
+              className="text-surface-300 hover:text-red-500 transition-colors dark:text-surface-600 dark:hover:text-red-400"
+              title="删除规则"
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
+          <ToggleSwitch checked={rule.enabled} onChange={() => onToggle(rule.id)} />
+        </div>
       </div>
-      <ToggleSwitch checked={rule.enabled} onChange={() => onToggle(rule.id)} />
+
+      {/* 展开的规则详情 */}
+      {expanded && (
+        <div className="px-4 pb-4 pl-12 space-y-2 animate-fade-in">
+          {/* 正则模式 */}
+          {rule.pattern && (
+            <div className="flex items-start gap-2">
+              <span className="text-xs font-medium text-surface-400 w-20 flex-shrink-0 dark:text-surface-500">匹配模式</span>
+              <code className="text-xs font-mono text-brand-600 bg-brand-50 dark:bg-brand-900/20 dark:text-brand-400 px-2 py-0.5 rounded">
+                {rule.pattern}
+              </code>
+            </div>
+          )}
+          {/* 适用文件 */}
+          {rule.files && rule.files.length > 0 && (
+            <div className="flex items-start gap-2">
+              <span className="text-xs font-medium text-surface-400 w-20 flex-shrink-0 dark:text-surface-500">适用文件</span>
+              <div className="flex flex-wrap gap-1">
+                {rule.files.map((f, i) => (
+                  <span key={i} className="text-xs font-mono text-surface-600 bg-surface-100 dark:bg-surface-800 dark:text-surface-400 px-1.5 py-0.5 rounded">
+                    {f}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          {/* 错误消息 */}
+          {rule.message && rule.message !== rule.description && (
+            <div className="flex items-start gap-2">
+              <span className="text-xs font-medium text-surface-400 w-20 flex-shrink-0 dark:text-surface-500">提示消息</span>
+              <span className="text-xs text-surface-600 dark:text-surface-400">{rule.message}</span>
+            </div>
+          )}
+          {/* 规则 ID */}
+          <div className="flex items-start gap-2">
+            <span className="text-xs font-medium text-surface-400 w-20 flex-shrink-0 dark:text-surface-500">规则 ID</span>
+            <code className="text-xs font-mono text-surface-500 dark:text-surface-400">{rule.id}</code>
+          </div>
+          {/* 分类 */}
+          <div className="flex items-start gap-2">
+            <span className="text-xs font-medium text-surface-400 w-20 flex-shrink-0 dark:text-surface-500">分类</span>
+            <span className="text-xs text-surface-600 dark:text-surface-400">
+              {RULE_CATEGORY_LABELS[rule.category] || rule.category}
+            </span>
+          </div>
+          {/* 错误示例 */}
+          {rule.badExample && (
+            <div className="mt-2">
+              <span className="text-xs font-medium text-red-500 dark:text-red-400">错误示例</span>
+              <pre className="mt-1 text-xs font-mono bg-surface-900 text-red-300 rounded-lg p-2 overflow-x-auto dark:bg-surface-950">
+                {rule.badExample}
+              </pre>
+            </div>
+          )}
+          {/* 正确示例 */}
+          {rule.goodExample && (
+            <div className="mt-2">
+              <span className="text-xs font-medium text-green-500 dark:text-green-400">正确示例</span>
+              <pre className="mt-1 text-xs font-mono bg-surface-900 text-green-300 rounded-lg p-2 overflow-x-auto dark:bg-surface-950">
+                {rule.goodExample}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

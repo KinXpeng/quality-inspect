@@ -4,7 +4,7 @@ import { useStore } from '../../store'
 import {
   Search, Zap, Loader2, CheckCircle2, AlertCircle, ChevronDown,
   ChevronRight, ShieldCheck, Gauge, Atom, Component, FolderOpen,
-  CheckSquare, Square, Layers,
+  CheckSquare, Square, Layers, FileCode, X, AlertTriangle,
 } from 'lucide-react'
 import clsx from 'clsx'
 import {
@@ -12,7 +12,7 @@ import {
   type RuleCategory, type Severity,
 } from '../../types'
 
-type FilterChip = 'all' | 'error' | 'security' | 'performance' | 'react' | 'vue'
+type FilterChip = 'all' | 'error' | 'security' | 'performance' | 'react' | 'vue' | 'custom'
 
 const CHIPS: { id: FilterChip; label: string; icon: typeof Search }[] = [
   { id: 'all', label: '全部检查', icon: CheckSquare },
@@ -21,6 +21,7 @@ const CHIPS: { id: FilterChip; label: string; icon: typeof Search }[] = [
   { id: 'performance', label: '性能检查', icon: Gauge },
   { id: 'react', label: 'React 专项', icon: Atom },
   { id: 'vue', label: 'Vue 专项', icon: Component },
+  { id: 'custom', label: '自定义规则', icon: FileCode },
 ]
 
 const SEVERITY_BADGE: Record<Severity, string> = {
@@ -62,6 +63,7 @@ export default function ScannerPage() {
   const [selectedRuleIds, setSelectedRuleIds] = useState<Set<string>>(new Set())
   const [collapsedCats, setCollapsedCats] = useState<Set<string>>(new Set())
   const [selectedProfileId, setSelectedProfileId] = useState('')
+  const [showConfirm, setShowConfirm] = useState(false)
 
   useEffect(() => {
     loadProfiles()
@@ -87,6 +89,8 @@ export default function ScannerPage() {
         return allRules.filter(r => r.category === 'react')
       case 'vue':
         return allRules.filter(r => r.category === 'vue')
+      case 'custom':
+        return allRules.filter(r => r.source === 'custom-md')
       default:
         return allRules
     }
@@ -133,8 +137,25 @@ export default function ScannerPage() {
     })
   }
 
-  const handleScan = async () => {
+  // 统计已选规则的来源分布
+  const selectedRulesBreakdown = useMemo(() => {
+    const selected = allRules.filter(r => selectedRuleIds.has(r.id))
+    return {
+      total: selected.length,
+      builtin: selected.filter(r => r.source === 'builtin').length,
+      custom: selected.filter(r => r.source === 'custom-md').length,
+      errors: selected.filter(r => r.severity === 'error').length,
+    }
+  }, [allRules, selectedRuleIds])
+
+  const handleScan = () => {
     if (!project) return
+    setShowConfirm(true)
+  }
+
+  const handleConfirmScan = async () => {
+    if (!project) return
+    setShowConfirm(false)
     const ruleIds = Array.from(selectedRuleIds)
     await scan(project.path, ruleIds.length > 0 ? ruleIds : undefined, selectedProfileId || undefined)
   }
@@ -195,7 +216,7 @@ export default function ScannerPage() {
 
   // Scan complete
   if (scanResult) {
-    const { summary } = scanResult
+    const { summary, fileReports = [] } = scanResult
     const severityItems: { severity: Severity; count: number; color: string; bg: string }[] = [
       { severity: 'error', count: summary.bySeverity.error || 0, color: 'text-red-600 dark:text-red-400', bg: 'bg-red-50 dark:bg-red-900/30' },
       { severity: 'warning', count: summary.bySeverity.warning || 0, color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-50 dark:bg-amber-900/30' },
@@ -203,8 +224,24 @@ export default function ScannerPage() {
       { severity: 'hint', count: summary.bySeverity.hint || 0, color: 'text-surface-500 dark:text-surface-400', bg: 'bg-surface-50 dark:bg-surface-800' },
     ]
 
+    // Files with issues (sorted by issue count desc)
+    const filesWithIssues = fileReports
+      .filter(fr => fr.issuesFound > 0)
+      .sort((a, b) => b.issuesFound - a.issuesFound)
+
+    // Files with no issues
+    const cleanFiles = fileReports.filter(fr => fr.issuesFound === 0 && !fr.error)
+
+    // Files with errors
+    const errorFiles = fileReports.filter(fr => fr.error)
+
+    // Skipped rules (aggregated)
+    const allSkippedRules = fileReports.flatMap(fr => fr.skippedRules || [])
+    const uniqueSkippedRules = [...new Set(allSkippedRules)]
+
     return (
       <div className="p-6 space-y-6">
+        {/* 扫描完成概览 */}
         <div className="card p-8">
           <div className="flex items-center justify-center mb-6">
             <div className="w-16 h-16 rounded-full bg-green-50 flex items-center justify-center dark:bg-green-900/30">
@@ -213,7 +250,7 @@ export default function ScannerPage() {
           </div>
           <h2 className="text-lg font-semibold text-surface-900 text-center mb-1 dark:text-surface-100">扫描完成</h2>
           <p className="text-sm text-surface-400 text-center mb-6 dark:text-surface-500">
-            共扫描 {scanResult.scannedFiles}/{scanResult.totalFiles} 个文件，耗时 {(scanResult.duration / 1000).toFixed(1)} 秒
+            共扫描 {scanResult.scannedFiles}/{scanResult.totalFiles} 个文件，应用 {scanResult.appliedRules || 0} 条规则，耗时 {(scanResult.duration / 1000).toFixed(1)} 秒
           </p>
 
           <div className="grid grid-cols-2 md:grid-cols-5 gap-4 max-w-2xl mx-auto">
@@ -245,6 +282,118 @@ export default function ScannerPage() {
               重新扫描
             </button>
           </div>
+        </div>
+
+        {/* 检查过程明细 */}
+        <div className="card p-6">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <FileCode size={18} className="text-brand-600 dark:text-brand-400" />
+              <h2 className="text-sm font-semibold text-surface-700 dark:text-surface-300">检查过程明细</h2>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-surface-400 dark:text-surface-500">
+              <span>问题文件 <strong className="text-red-600 dark:text-red-400">{filesWithIssues.length}</strong></span>
+              <span>·</span>
+              <span>无问题文件 <strong className="text-green-600 dark:text-green-400">{cleanFiles.length}</strong></span>
+              {errorFiles.length > 0 && (
+                <>
+                  <span>·</span>
+                  <span>读取失败 <strong className="text-amber-600 dark:text-amber-400">{errorFiles.length}</strong></span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* 问题文件列表 */}
+          {filesWithIssues.length > 0 && (
+            <div className="space-y-1.5 mb-4">
+              <div className="text-xs font-medium text-surface-500 dark:text-surface-400 mb-2">发现问题的文件</div>
+              {filesWithIssues.map(fr => {
+                const fileName = fr.path.split('/').pop() || fr.path
+                const dir = fr.path.includes('/') ? fr.path.substring(0, fr.path.lastIndexOf('/')) : ''
+                return (
+                  <div key={fr.path} className="flex items-center gap-3 p-3 rounded-lg bg-surface-50 dark:bg-surface-800 hover:bg-surface-100 dark:hover:bg-surface-700 transition-colors">
+                    <div className={clsx(
+                      'w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0',
+                      fr.issuesFound > 5 ? 'bg-red-50 dark:bg-red-900/30' : 'bg-amber-50 dark:bg-amber-900/30'
+                    )}>
+                      <AlertCircle size={16} className={fr.issuesFound > 5 ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-surface-800 dark:text-surface-200 truncate">{fileName}</span>
+                        <span className="badge badge-error text-[10px]">{fr.issuesFound} 个问题</span>
+                      </div>
+                      <div className="text-xs text-surface-400 dark:text-surface-500 truncate font-mono">{dir}</div>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      {(fr.bySeverity.error || 0) > 0 && (
+                        <span className="text-xs font-medium text-red-600 dark:text-red-400">E:{fr.bySeverity.error}</span>
+                      )}
+                      {(fr.bySeverity.warning || 0) > 0 && (
+                        <span className="text-xs font-medium text-amber-600 dark:text-amber-400">W:{fr.bySeverity.warning}</span>
+                      )}
+                      {(fr.bySeverity.info || 0) > 0 && (
+                        <span className="text-xs font-medium text-blue-600 dark:text-blue-400">I:{fr.bySeverity.info}</span>
+                      )}
+                      {(fr.bySeverity.hint || 0) > 0 && (
+                        <span className="text-xs font-medium text-surface-500 dark:text-surface-400">H:{fr.bySeverity.hint}</span>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {/* 跳过的规则 */}
+          {uniqueSkippedRules.length > 0 && (
+            <div className="mb-4 p-4 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
+              <div className="flex items-center gap-2 mb-2">
+                <AlertTriangle size={14} className="text-amber-600 dark:text-amber-400" />
+                <span className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                  以下规则因正则编译失败或文件类型不匹配被跳过（{uniqueSkippedRules.length} 条）
+                </span>
+              </div>
+              <div className="space-y-1">
+                {uniqueSkippedRules.slice(0, 5).map((rule, idx) => (
+                  <div key={idx} className="text-xs text-amber-600 dark:text-amber-500 font-mono pl-6">{rule}</div>
+                ))}
+                {uniqueSkippedRules.length > 5 && (
+                  <div className="text-xs text-amber-500 dark:text-amber-600 pl-6">...还有 {uniqueSkippedRules.length - 5} 条</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 读取失败的文件 */}
+          {errorFiles.length > 0 && (
+            <div className="mb-4 p-4 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800">
+              <div className="flex items-center gap-2 mb-2">
+                <AlertCircle size={14} className="text-red-600 dark:text-red-400" />
+                <span className="text-xs font-semibold text-red-700 dark:text-red-400">读取失败的文件（{errorFiles.length}）</span>
+              </div>
+              <div className="space-y-1">
+                {errorFiles.map(fr => (
+                  <div key={fr.path} className="text-xs text-red-600 dark:text-red-500 font-mono pl-6">
+                    {fr.path}: {fr.error}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 无问题文件摘要 */}
+          {cleanFiles.length > 0 && (
+            <div className="p-4 rounded-lg bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 size={14} className="text-green-600 dark:text-green-400" />
+                <span className="text-xs font-semibold text-green-700 dark:text-green-400">
+                  {cleanFiles.length} 个文件未发现问题，检查规则均正常匹配
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     )
@@ -333,17 +482,31 @@ export default function ScannerPage() {
             ))}
           </select>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-sm text-surface-500 dark:text-surface-400">
-            已选择 <span className="font-semibold text-brand-600">{selectedRuleIds.size}</span> 条规则
-          </span>
+        <div className="flex items-center gap-3">
+          {/* 规则来源统计 */}
+          <div className="flex items-center gap-2 text-xs">
+            <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+              <span className="font-semibold text-brand-600 dark:text-brand-400">{selectedRulesBreakdown.builtin}</span>
+              内置
+            </span>
+            {selectedRulesBreakdown.custom > 0 && (
+              <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                <span className="font-semibold text-purple-600 dark:text-purple-400">{selectedRulesBreakdown.custom}</span>
+                自定义
+              </span>
+            )}
+            <span className="text-surface-300 dark:text-surface-600">|</span>
+            <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+              共 <span className="font-semibold text-surface-700 dark:text-surface-200">{selectedRulesBreakdown.total}</span> 条
+            </span>
+          </div>
           <button
             onClick={handleScan}
             disabled={isScanning}
             className="btn btn-primary"
           >
             <Zap size={18} />
-            {selectedRuleIds.size > 0 ? `开始扫描 (${selectedRuleIds.size} 条规则)` : '使用全部规则扫描'}
+            确认并扫描
           </button>
         </div>
       </div>
@@ -405,6 +568,12 @@ export default function ScannerPage() {
                               <span className={SEVERITY_BADGE[rule.severity]}>
                                 {SEVERITY_LABELS[rule.severity]}
                               </span>
+                              {rule.source === 'custom-md' && (
+                                <span className="badge badge-brand">
+                                  <FileCode size={9} />
+                                  自定义
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-surface-400 truncate dark:text-surface-500">{rule.description}</p>
                           </div>
@@ -418,6 +587,97 @@ export default function ScannerPage() {
           </div>
         )}
       </div>
+
+      {/* 扫描确认弹窗 */}
+      {showConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in">
+            {/* Header */}
+            <div className="flex items-center justify-between px-5 py-4 border-b border-surface-200 dark:border-surface-800">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-brand-50 dark:bg-brand-900/30 flex items-center justify-center">
+                  <Zap size={16} className="text-brand-600 dark:text-brand-400" />
+                </div>
+                <h3 className="text-base font-semibold text-surface-900 dark:text-surface-100">确认扫描</h3>
+              </div>
+              <button
+                onClick={() => setShowConfirm(false)}
+                className="text-surface-400 hover:text-surface-600 dark:text-surface-500 dark:hover:text-surface-300"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="px-5 py-4 space-y-4">
+              {/* 项目信息 */}
+              <div className="flex items-center gap-2 text-sm">
+                <FolderOpen size={14} className="text-surface-400" />
+                <span className="text-surface-500 dark:text-surface-400">目标项目：</span>
+                <span className="font-medium text-surface-800 dark:text-surface-200">{project.name}</span>
+              </div>
+
+              {/* 规则统计 */}
+              <div className="grid grid-cols-3 gap-3">
+                <div className="text-center p-3 rounded-lg bg-surface-50 dark:bg-surface-800">
+                  <div className="text-xl font-bold text-surface-900 dark:text-surface-100">{selectedRulesBreakdown.total}</div>
+                  <div className="text-xs text-surface-400 dark:text-surface-500 mt-0.5">已选规则</div>
+                </div>
+                <div className="text-center p-3 rounded-lg bg-brand-50 dark:bg-brand-900/30">
+                  <div className="text-xl font-bold text-brand-600 dark:text-brand-400">{selectedRulesBreakdown.builtin}</div>
+                  <div className="text-xs text-surface-400 dark:text-surface-500 mt-0.5">内置规则</div>
+                </div>
+                <div className="text-center p-3 rounded-lg bg-purple-50 dark:bg-purple-900/30">
+                  <div className="text-xl font-bold text-purple-600 dark:text-purple-400">{selectedRulesBreakdown.custom}</div>
+                  <div className="text-xs text-surface-400 dark:text-surface-500 mt-0.5">自定义规则</div>
+                </div>
+              </div>
+
+              {/* 检查方案 */}
+              {selectedProfileId && (
+                <div className="flex items-center gap-2 text-sm">
+                  <Layers size={14} className="text-surface-400" />
+                  <span className="text-surface-500 dark:text-surface-400">检查方案：</span>
+                  <span className="font-medium text-surface-800 dark:text-surface-200">
+                    {profiles.find(p => p.id === selectedProfileId)?.name}
+                  </span>
+                </div>
+              )}
+
+              {/* 未选规则警告 */}
+              {selectedRulesBreakdown.total === 0 && !selectedProfileId && (
+                <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800">
+                  <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-700 dark:text-amber-400">
+                    当前未选择任何规则，将使用后端全部内置规则进行扫描。如需精确控制检测范围，请先勾选规则。
+                  </div>
+                </div>
+              )}
+
+              {/* 自定义规则提示 */}
+              {selectedRulesBreakdown.custom > 0 && (
+                <div className="flex items-start gap-2 p-3 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800">
+                  <FileCode size={16} className="text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5" />
+                  <div className="text-xs text-purple-700 dark:text-purple-400">
+                    已包含 <strong>{selectedRulesBreakdown.custom}</strong> 条自定义规则，这些规则的定义将随扫描请求发送到后端执行检测。
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-surface-200 dark:border-surface-800">
+              <button onClick={() => setShowConfirm(false)} className="btn btn-secondary">
+                返回修改
+              </button>
+              <button onClick={handleConfirmScan} className="btn btn-primary">
+                <Zap size={16} />
+                开始扫描
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

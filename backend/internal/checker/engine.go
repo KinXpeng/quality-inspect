@@ -27,35 +27,56 @@ func (e *Engine) GetRules() []models.CheckRule {
 	return e.rules
 }
 
-// CheckFile runs all applicable rules against a single file
-func (e *Engine) CheckFile(basePath, filePath string, rules []models.CheckRule) []models.ScanIssue {
-	issues := make([]models.ScanIssue, 0)
+// CheckFileResult holds the result of checking a single file
+type CheckFileResult struct {
+	Issues       []models.ScanIssue
+	RulesApplied int
+	RulesSkipped int
+	FileReport   models.FileReport
+}
+
+// CheckFile runs all applicable rules against a single file.
+// issueOffset is the global issue counter to ensure unique IDs across files.
+func (e *Engine) CheckFile(basePath, filePath string, rules []models.CheckRule, issueOffset int) CheckFileResult {
+	result := CheckFileResult{
+		Issues: make([]models.ScanIssue, 0),
+		FileReport: models.FileReport{
+			Path:       filePath,
+			BySeverity: map[models.Severity]int{},
+		},
+	}
 
 	fullPath := filepath.Join(basePath, filePath)
 	content, err := os.ReadFile(fullPath)
 	if err != nil {
-		return issues
+		result.FileReport.Error = err.Error()
+		return result
 	}
 
 	lines := strings.Split(string(content), "\n")
 	ext := filepath.Ext(filePath)
-
-	issueCounter := 0
+	issueCounter := issueOffset
 
 	for _, rule := range rules {
 		if !rule.Enabled {
+			result.RulesSkipped++
 			continue
 		}
 
 		// Check if rule applies to this file's extension
 		if !matchesFilePattern(ext, rule.Files) {
+			result.RulesSkipped++
 			continue
 		}
+
+		result.RulesApplied++
 
 		// Compile the rule's regex pattern
 		re, err := regexp.Compile(rule.Pattern)
 		if err != nil {
-			continue // Skip invalid patterns
+			result.FileReport.SkippedRules = append(result.FileReport.SkippedRules,
+				fmt.Sprintf("%s (正则编译失败: %s)", rule.ID, rule.Pattern))
+			continue
 		}
 
 		for lineNum, line := range lines {
@@ -72,7 +93,7 @@ func (e *Engine) CheckFile(basePath, filePath string, rules []models.CheckRule) 
 				snippet = snippet[:200] + "..."
 			}
 
-			// Build the message with template substitution
+			// Build the message
 			msg := rule.Message
 
 			issue := models.ScanIssue{
@@ -89,23 +110,31 @@ func (e *Engine) CheckFile(basePath, filePath string, rules []models.CheckRule) 
 				Suggestion: rule.Suggestion,
 			}
 
-			issues = append(issues, issue)
+			result.Issues = append(result.Issues, issue)
+			result.FileReport.IssuesFound++
+			result.FileReport.BySeverity[rule.Severity]++
 		}
 	}
 
-	return issues
+	return result
 }
 
-// RunChecks runs all rules against all files and returns all issues
-func (e *Engine) RunChecks(basePath string, files []string, rules []models.CheckRule) []models.ScanIssue {
+// RunChecks runs all rules against all files and returns issues plus file-level reports
+func (e *Engine) RunChecks(basePath string, files []string, rules []models.CheckRule) ([]models.ScanIssue, []models.FileReport) {
 	allIssues := make([]models.ScanIssue, 0)
+	fileReports := make([]models.FileReport, 0, len(files))
+
+	issueOffset := 0
 
 	for _, file := range files {
-		fileIssues := e.CheckFile(basePath, file, rules)
-		allIssues = append(allIssues, fileIssues...)
+		result := e.CheckFile(basePath, file, rules, issueOffset)
+		allIssues = append(allIssues, result.Issues...)
+		issueOffset += len(result.Issues)
+
+		fileReports = append(fileReports, result.FileReport)
 	}
 
-	return allIssues
+	return allIssues, fileReports
 }
 
 // matchesFilePattern checks if a file extension matches any of the rule's file patterns

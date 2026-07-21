@@ -41,6 +41,16 @@ export async function parseMdRules(params: ParseMdRulesRequest): Promise<ParseMd
   return request('/rules/parse-md', { method: 'POST', body: JSON.stringify(params) })
 }
 
+// 获取后端存储的所有自定义规则
+export async function getCustomRules(): Promise<CheckRule[]> {
+  return request('/rules/custom')
+}
+
+// 删除单条自定义规则
+export async function deleteCustomRule(id: string): Promise<void> {
+  return request(`/rules/custom/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 export async function updateRule(rule: Partial<CheckRule> & { id: string }): Promise<void> {
   return request('/rules/update', { method: 'PUT', body: JSON.stringify(rule) })
 }
