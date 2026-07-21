@@ -9,16 +9,18 @@
     "dev:frontend": "cd frontend && npm run dev",
     "dev:backend": "cd backend && go run main.go",
     "build:frontend": "cd frontend && npm run build",
-    "build:backend": "cd backend && go build -o ../dist-backend/qcheck-server.exe main.go",
+    "build:backend": "cd backend && go build -o ../dist-backend/qcheck-server.exe .",
+    "build:backend:mac": "cd backend && GOOS=darwin GOARCH=amd64 go build -o ../dist-backend/qcheck-server .",
     "build": "npm run build:frontend && npm run build:backend",
     "build:win": "npm run build && npx electron-builder --win",
-    "build:mac": "npm run build:frontend && cd backend && GOOS=darwin GOARCH=amd64 go build -o ../dist-backend/qcheck-server main.go && cd .. && npx electron-builder --mac",
+    "build:mac": "npm run build:frontend && npm run build:backend:mac && cd .. && npx electron-builder --mac",
     "electron:dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"wait-on http://localhost:5173 && npx electron .\"",
+    "electron:prod": "npm run build && npx electron .",
     "preview": "npm run dev"
   },
   "devDependencies": {
     "concurrently": "^8.2.2",
-    "electron": "^31.3.1",
+    "electron": "^31.7.7",
     "electron-builder": "^24.13.3",
     "wait-on": "^7.2.0"
   },
@@ -26,7 +28,7 @@
     "appId": "com.qcheck.app",
     "productName": "QCheck",
     "directories": {
-      "output": "release"
+      "output": "dist-electron"
     },
     "files": [
       "electron/**/*",
@@ -37,7 +39,16 @@
       {
         "from": "dist-backend/",
         "to": "backend/",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "frontend/dist/",
+        "to": "dist/",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "mac": {
@@ -45,7 +56,8 @@
       "target": "dmg"
     },
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
