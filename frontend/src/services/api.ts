@@ -41,6 +41,10 @@ export async function parseMdRules(params: ParseMdRulesRequest): Promise<ParseMd
   return request('/rules/parse-md', { method: 'POST', body: JSON.stringify(params) })
 }
 
+export async function optimizeMdRules(params: ParseMdRulesRequest): Promise<ParseMdRulesResponse> {
+  return request('/rules/optimize-md', { method: 'POST', body: JSON.stringify(params) })
+}
+
 // 获取后端存储的所有自定义规则
 export async function getCustomRules(): Promise<CheckRule[]> {
   return request('/rules/custom')

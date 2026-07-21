@@ -3,7 +3,7 @@ import { useStore } from '../../store'
 import * as api from '../../services/api'
 import {
   ShieldCheck, FileText, Layers, Search, ChevronDown, ChevronRight,
-  Upload, Trash2, Plus, X, Check, Loader2, FileCode, Calendar,
+  Upload, Trash2, Plus, X, Check, Loader2, FileCode, Calendar, Sparkles,
 } from 'lucide-react'
 import clsx from 'clsx'
 import {
@@ -249,7 +249,9 @@ function CustomMdTab({
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
+  const [uploadingAI, setUploadingAI] = useState(false)
   const [error, setError] = useState('')
+  const [useAI, setUseAI] = useState(false)
 
   const filtered = rules.filter(r =>
     !search ||
@@ -260,11 +262,15 @@ function CustomMdTab({
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    const isAI = useAI
     setUploading(true)
+    setUploadingAI(isAI)
     setError('')
     try {
       const content = await file.text()
-      const resp = await api.parseMdRules({ content, name: file.name })
+      const resp = isAI
+        ? await api.optimizeMdRules({ content, name: file.name })
+        : await api.parseMdRules({ content, name: file.name })
       if (resp.success && resp.rules.length > 0) {
         const doc: RuleDocument = {
           id: `doc-${Date.now()}`,
@@ -279,9 +285,10 @@ function CustomMdTab({
         setError(resp.errors.join('; ') || '未能解析出任何规则')
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '上传解析失败')
+      setError(err instanceof Error ? err.message : (isAI ? 'AI 优化失败' : '上传解析失败'))
     } finally {
       setUploading(false)
+      setUploadingAI(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
   }
@@ -294,30 +301,58 @@ function CustomMdTab({
           <div>
             <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-100">上传 MD 规则文档</h3>
             <p className="text-xs text-surface-400 mt-1 dark:text-surface-500">
-              支持 Markdown 格式的规则文档，系统将自动解析为可执行的检测规则
+              支持 Markdown 格式的规则文档
+              {useAI ? '，AI 将智能优化为标准化检测规则' : '，系统将自动解析为可执行的检测规则'}
             </p>
           </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".md"
-            onChange={handleFileUpload}
-            className="hidden"
-          />
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            className="btn btn-primary"
-          >
-            {uploading ? (
-              <><Loader2 size={16} className="animate-spin" /> 解析中...</>
-            ) : (
-              <><Upload size={16} /> 上传规则文档</>
-            )}
-          </button>
+          <div className="flex items-center gap-3">
+            {/* AI 优化开关 */}
+            <label
+              className={clsx(
+                'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-all select-none border',
+                useAI
+                  ? 'bg-purple-50 border-purple-300 text-purple-700 dark:bg-purple-900/30 dark:border-purple-500 dark:text-purple-400'
+                  : 'bg-surface-50 border-surface-200 text-surface-500 hover:border-surface-300 dark:bg-surface-800 dark:border-surface-700 dark:text-surface-400'
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={useAI}
+                onChange={e => setUseAI(e.target.checked)}
+                className="sr-only"
+              />
+              <Sparkles size={12} className={useAI ? 'animate-pulse-soft' : ''} />
+              <span className="whitespace-nowrap">AI 优化规则</span>
+            </label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".md"
+              onChange={handleFileUpload}
+              className="hidden"
+            />
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              className={clsx(
+                'btn',
+                useAI
+                  ? 'bg-purple-600 text-white hover:bg-purple-700'
+                  : 'bg-brand-600 text-white hover:bg-brand-700'
+              )}
+            >
+              {uploading ? (
+                uploadingAI
+                  ? <><Loader2 size={16} className="animate-spin" /> AI 优化中…</>
+                  : <><Loader2 size={16} className="animate-spin" /> 解析中…</>
+              ) : (
+                <><Upload size={16} /> {useAI ? 'AI 上传并优化' : '上传规则文档'}</>
+              )}
+            </button>
+          </div>
         </div>
         {error && (
-          <div className="mt-3 text-sm text-red-600">{error}</div>
+          <div className="mt-3 text-sm text-red-600 break-all">{error}</div>
         )}
       </div>
 

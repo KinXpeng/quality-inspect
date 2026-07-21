@@ -116,6 +116,68 @@ func (s *Service) GetConfig() models.AIConfig {
 	return s.config
 }
 
+// OptimizeRules sends raw MD documentation to AI and returns structured CheckRules
+func (s *Service) OptimizeRules(mdContent string, docName string) ([]aiViolation, error) {
+	prompt := buildRuleOptimizerPrompt(mdContent, docName)
+
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{
+				Role: "system",
+				Content: `You are a code quality rule optimizer. Given raw rule documentation (often poorly formatted), extract and normalize it into precise, actionable detection rules. For each rule you MUST provide a valid regex pattern that would match the described violation in real code. Be specific about file types and patterns — do NOT leave pattern blank. Return ONLY a JSON object with "rules" array.`,
+			},
+			{
+				Role:    "user",
+				Content: prompt,
+			},
+		},
+		MaxTokens: 4000,
+	}
+
+	body, err := s.callAPI(req)
+	if err != nil {
+		return nil, err
+	}
+
+	return parseAIResponse(body)
+}
+
+// buildRuleOptimizerPrompt constructs the prompt for AI rule optimization
+func buildRuleOptimizerPrompt(mdContent string, docName string) string {
+	return fmt.Sprintf(`Optimize the following rule documentation into a structured code quality checking rule set.
+
+Document: %s
+
+Content:
+%s
+
+Return a JSON array of rules with this exact structure:
+{
+  "violations": [
+    {
+      "ruleId": "CUSTOM-001",
+      "line": 0,
+      "severity": "error|warning|info",
+      "message": "description of the violation pattern",
+      "suggestion": "how to fix the violation",
+      "confidence": 1.0,
+      "code": "a real-world bad example code snippet that would trigger this rule"
+    }
+  ]
+}
+
+Rules for optimization:
+1. Each rule MUST have a clear, specific pattern description (in the "message" field)
+2. Specify which file types are affected (e.g., ".js", ".ts", ".vue")
+3. Include real-world bad/good code examples
+4. Assign appropriate severity (warning for style, error for bugs/security)
+5. If the original doc describes a rule vaguely, infer reasonable defaults
+6. Every ruleId should be unique and start with "CUSTOM-"
+7. If the doc mentions console.log/debugger/var/TODO/hardcoded-password patterns, extract matching regex
+`, docName, mdContent)
+}
+
 // ListModels fetches the list of available models from the AI provider (OpenAI /v1/models)
 func (s *Service) ListModels() ([]string, error) {
 	modelsURL := buildModelsURL(s.config.Endpoint, s.config.UseFullPath)

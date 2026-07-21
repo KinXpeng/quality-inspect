@@ -87,6 +87,7 @@ func (r *Router) saveCustomRules() {
 func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/rules/builtin", r.handleBuiltinRules)
 	r.mux.HandleFunc("/api/rules/parse-md", r.handleParseMdRules)
+	r.mux.HandleFunc("/api/rules/optimize-md", r.handleOptimizeMdRules)
 	r.mux.HandleFunc("/api/rules/custom", r.handleCustomRules)
 	r.mux.HandleFunc("/api/rules/custom/", r.handleCustomRuleByID)
 	r.mux.HandleFunc("/api/rules/update", r.handleUpdateRule)
@@ -189,6 +190,185 @@ func (r *Router) handleParseMdRules(w http.ResponseWriter, req *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// POST /api/rules/optimize-md — 通过 AI 优化 MD 文档中的规则定义
+func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var request models.ParseMdRulesRequest
+	if err := readJSON(req, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
+		return
+	}
+
+	if request.Content == "" {
+		writeError(w, http.StatusBadRequest, "Content is required")
+		return
+	}
+
+	// 获取 AI 配置
+	r.aiConfigMu.RLock()
+	aiCfg := r.aiConfig
+	r.aiConfigMu.RUnlock()
+
+	if aiCfg == nil || aiCfg.APIKey == "" || aiCfg.Endpoint == "" {
+		writeError(w, http.StatusBadRequest, "AI 配置未完成，无法优化规则。请先在设置页面配置 AI 模型。")
+		return
+	}
+
+	// 兜底 endpoint
+	if aiCfg.Endpoint == "" {
+		switch aiCfg.Provider {
+		case "deepseek":
+			aiCfg.Endpoint = "https://api.deepseek.com"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "deepseek-v4-flash"
+			}
+		case "glm":
+			aiCfg.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "glm-4-flash"
+			}
+		case "openai":
+			aiCfg.Endpoint = "https://api.openai.com/v1"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "gpt-4o-mini"
+			}
+		}
+	}
+
+	svc := ai.NewService(*aiCfg)
+	violations, err := svc.OptimizeRules(request.Content, request.Name)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "AI 优化规则失败: "+err.Error())
+		return
+	}
+
+	optimized := make([]models.CheckRule, 0, len(violations))
+	counter := 0
+	for _, v := range violations {
+		counter++
+		ruleID := v.RuleID
+		if ruleID == "" {
+			ruleID = fmt.Sprintf("CUSTOM-AI-%03d", counter)
+		}
+
+		category := models.CategoryQuality
+		lowerName := strings.ToLower(v.RuleName + v.Message)
+		switch {
+		case strings.Contains(lowerName, "security") || strings.Contains(lowerName, "password") || strings.Contains(lowerName, "token") || strings.Contains(lowerName, "secret"):
+			category = models.CategorySecurity
+		case strings.Contains(lowerName, "css") || strings.Contains(lowerName, "style"):
+			category = models.CategoryCssStyle
+		case strings.Contains(lowerName, "js") || strings.Contains(lowerName, "typescript") || strings.Contains(lowerName, "javascript"):
+			category = models.CategoryJsTs
+		case strings.Contains(lowerName, "react"):
+			category = models.CategoryReact
+		case strings.Contains(lowerName, "vue"):
+			category = models.CategoryVue
+		case strings.Contains(lowerName, "html") || strings.Contains(lowerName, "semantic"):
+			category = models.CategoryHtmlSemantic
+		case strings.Contains(lowerName, "accessibility") || strings.Contains(lowerName, "a11y") || strings.Contains(lowerName, "可访问"):
+			category = models.CategoryHtmlA11y
+		case strings.Contains(lowerName, "performance") || strings.Contains(lowerName, "性能"):
+			category = models.CategoryCssPerformance
+		}
+
+		files := []string{"**/*.{js,jsx,ts,tsx,vue,css,html}"}
+		switch {
+		case strings.Contains(lowerName, "css"):
+			files = []string{"**/*.css", "**/*.scss", "**/*.less"}
+		case strings.Contains(lowerName, "vue"):
+			files = []string{"**/*.vue"}
+		case strings.Contains(lowerName, "react") || strings.Contains(lowerName, "jsx"):
+			files = []string{"**/*.{jsx,tsx}"}
+		}
+
+		severity := models.SeverityWarning
+		lowerSev := strings.ToLower(v.Severity)
+		switch {
+		case lowerSev == "error" || strings.Contains(lowerName, "漏洞") || strings.Contains(lowerName, "bug"):
+			severity = models.SeverityError
+		case lowerSev == "info" || lowerSev == "hint":
+			severity = models.SeverityInfo
+		}
+
+		pattern := inferPattern(v.Message + v.Code)
+
+		ruleName := v.RuleName
+		if ruleName == "" && v.Message != "" {
+			ruleName = v.Message
+			if len(ruleName) > 40 {
+				ruleName = ruleName[:40] + "..."
+			}
+		}
+
+		rule := models.CheckRule{
+			ID:          ruleID,
+			Name:        fmt.Sprintf("[AI] %s", ruleName),
+			Category:    category,
+			Severity:    severity,
+			Description: v.Message,
+			Files:       files,
+			Pattern:     pattern,
+			Message:     v.Message,
+			Suggestion:  v.Suggestion,
+			BadExample:  v.Code,
+			GoodExample: "",
+			Enabled:     true,
+			Source:      models.SourceCustomMd,
+			SourceDoc:   request.Name,
+		}
+
+		optimized = append(optimized, rule)
+	}
+
+	if len(optimized) > 0 {
+		r.customRuleMu.Lock()
+		for _, rule := range optimized {
+			r.customRuleStore[rule.ID] = rule
+		}
+		r.customRuleMu.Unlock()
+		r.saveCustomRules()
+	}
+
+	writeJSON(w, http.StatusOK, models.ParseMdRulesResponse{
+		Success: true,
+		Rules:   optimized,
+		Errors:  nil,
+	})
+}
+
+func inferPattern(text string) string {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if text == "" {
+		return ""
+	}
+	patterns := map[string]string{
+		"console.log":     `console\.(log|warn|error|debug|info)\s*\(`,
+		"console":         `console\.(log|warn|error|debug|info)\s*\(`,
+		"var ":            `\bvar\s+\w+\s*=`,
+		"todo":            `(?i)\bTODO\b(?-i)`,
+		"fixme":           `(?i)\bFIXME\b(?-i)`,
+		"debugger":        `\bdebugger\b`,
+		"settimeout":      `setTimeout\s*\(`,
+		"eval":            `\beval\s*\(`,
+		"innerhtml":       `\.innerHTML\s*=`,
+		"password":        `(?i)(password|apiKey|secret|token)\w*\s*[:=]\s*['"][^'"]+['"]`,
+		"hardcode":        `(?i)(password|apiKey|secret|token)\w*\s*[:=]\s*['"][^'"]+['"]`,
+		"alert":           `\balert\s*\(`,
+		"document.write":  `document\.write\s*\(`,
+	}
+	for keyword, re := range patterns {
+		if strings.Contains(text, keyword) {
+			return re
+		}
+	}
+	return ""
 }
 
 // GET /api/rules/custom — 获取所有自定义规则
@@ -1257,6 +1437,33 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 
 	if aiCfg == nil || aiCfg.APIKey == "" || aiCfg.Endpoint == "" {
 		writeError(w, http.StatusBadRequest, "AI 配置未完成，请先在设置页面配置 AI 模型")
+		return
+	}
+
+	// 兜底 endpoint
+	if aiCfg.Endpoint == "" {
+		switch aiCfg.Provider {
+		case "deepseek":
+			aiCfg.Endpoint = "https://api.deepseek.com"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "deepseek-v4-flash"
+			}
+		case "glm":
+			aiCfg.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "glm-4-flash"
+			}
+		case "openai":
+			aiCfg.Endpoint = "https://api.openai.com/v1"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "gpt-4o-mini"
+			}
+		}
+	}
+
+	// 检测 Anthropic 协议
+	if msg := detectAnthropicEndpoint(aiCfg.Endpoint); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 

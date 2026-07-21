@@ -19,17 +19,17 @@ const NAV_GROUPS = [
   {
     label: '检测',
     items: [
-      { to: '/project',  icon: FolderOpen,   label: '项目管理' },
-      { to: '/rules',     icon: ShieldCheck,  label: '规则管理' },
-      { to: '/scanner',  icon: Search,       label: '扫描检测' },
+      { to: '/project', icon: FolderOpen, label: '项目管理' },
+      { to: '/rules', icon: ShieldCheck, label: '规则管理' },
+      { to: '/scanner', icon: Search, label: '扫描检测' },
     ],
   },
   {
     label: '分析',
     items: [
-      { to: '/results',  icon: Activity,  label: '检测结果' },
-      { to: '/quality',  icon: BarChart3, label: '质量分析' },
-      { to: '/reports',  icon: FileText,  label: '报告导出' },
+      { to: '/results', icon: Activity, label: '检测结果' },
+      { to: '/quality', icon: BarChart3, label: '质量分析' },
+      { to: '/reports', icon: FileText, label: '报告导出' },
     ],
   },
 ]
@@ -216,7 +216,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                 'w-1.5 h-1.5 rounded-full',
                 backendOnline ? 'bg-accent-500 animate-pulse-soft' : 'bg-danger-500'
               )} />
-              {backendOnline ? '后端已连接' : '后端离线'}
+              {backendOnline ? '服务已连接' : '服务离线'}
             </div>
           </div>
         </header>
