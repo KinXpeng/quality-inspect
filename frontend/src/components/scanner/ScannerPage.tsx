@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
 import {
@@ -198,26 +198,7 @@ export default function ScannerPage() {
 
   // Scanning state
   if (isScanning) {
-    return (
-      <div className="p-6">
-        <div className="card p-16 text-center">
-          <div className="relative w-20 h-20 mx-auto mb-6">
-            <div className="absolute inset-0 rounded-full border-4 border-brand-100 dark:border-brand-900/40" />
-            <div className="absolute inset-0 rounded-full border-4 border-brand-600 border-t-transparent animate-spin" />
-            <Search size={28} className="absolute inset-0 m-auto text-brand-600" />
-          </div>
-          <h2 className="text-lg font-semibold text-surface-900 mb-2 dark:text-surface-100">正在扫描<span className="animate-pulse">...</span></h2>
-          <p className="text-sm text-surface-400 dark:text-surface-500">
-            正在分析 {project.name} 中的代码文件
-          </p>
-          <div className="flex items-center justify-center gap-1 mt-4">
-            <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '0ms' }} />
-            <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '150ms' }} />
-            <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '300ms' }} />
-          </div>
-        </div>
-      </div>
-    )
+    return <ScanningView projectName={project.name} />
   }
 
   // Scan complete
@@ -765,6 +746,163 @@ export default function ScannerPage() {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+// ============================================================
+// 扫描中视图 — 实时日志面板（SSE）
+// ============================================================
+
+function ScanningView({ projectName }: { projectName: string }) {
+  const logs = useStore(s => s.scanLogs)
+  const progress = useStore(s => s.scanProgress)
+  const appendScanLog = useStore(s => s.appendScanLog)
+  const setScanProgress = useStore(s => s.setScanProgress)
+  const clearScanLogs = useStore(s => s.clearScanLogs)
+  const logEndRef = useRef<HTMLDivElement>(null)
+
+  // 打开 SSE 流
+  useEffect(() => {
+    clearScanLogs()
+    appendScanLog('phase', `开始扫描项目：${projectName}`)
+    setScanProgress({ current: 0, total: 0, phase: 'init' })
+
+    const es = new EventSource('/api/scan/progress')
+
+    es.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data)
+        if (ev.type === 'phase') {
+          appendScanLog('phase', ev.message || ev.phase)
+          setScanProgress({ current: ev.current || 0, total: ev.total || 0, phase: ev.phase || '' })
+        } else if (ev.type === 'file') {
+          const fileName = ev.file ? ev.file.split('/').pop() : ''
+          if (ev.issuesFound > 0) {
+            appendScanLog('warn', `扫描 ${ev.current}/${ev.total}: ${fileName} (发现 ${ev.issuesFound} 个问题)`)
+          } else if (ev.current % Math.max(1, Math.floor(ev.total / 10)) === 0 || ev.current === ev.total) {
+            appendScanLog('info', `扫描 ${ev.current}/${ev.total}: ${fileName}`)
+          }
+          setScanProgress({ current: ev.current, total: ev.total, phase: 'regex' })
+        } else if (ev.type === 'done') {
+          appendScanLog('success', ev.message || '阶段完成')
+          if (ev.phase === 'ai') {
+            setScanProgress({ current: 1, total: 0, phase: 'ai' })
+          }
+        } else if (ev.type === 'complete') {
+          appendScanLog('phase', '✓ 扫描全部完成')
+          setScanProgress({ current: 1, total: 1, phase: 'done' })
+        }
+      } catch { /* ignore */ }
+    }
+
+    es.onerror = () => {
+      appendScanLog('warn', '日志流连接异常，将在扫描完成时自动结束')
+    }
+
+    return () => {
+      es.close()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // 自动滚动到底部
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [logs])
+
+  const phaseLabel = (phase: string) => {
+    switch (phase) {
+      case 'regex': return '正则扫描'
+      case 'ai': return 'AI 复核'
+      case 'init': return '准备中'
+      case '': return '处理中'
+      default: return phase
+    }
+  }
+
+  const pct = progress && progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0
+
+  return (
+    <div className="p-6">
+      <div className="max-w-3xl mx-auto space-y-4">
+        {/* 状态卡片 */}
+        <div className="card p-8 text-center">
+          <div className="relative w-20 h-20 mx-auto mb-4">
+            <div className="absolute inset-0 rounded-full border-4 border-brand-100 dark:border-brand-900/40" />
+            <div className="absolute inset-0 rounded-full border-4 border-brand-600 border-t-transparent animate-spin" />
+            <Search size={28} className="absolute inset-0 m-auto text-brand-600" />
+          </div>
+          <h2 className="text-lg font-semibold text-surface-900 mb-1 dark:text-surface-100">
+            正在扫描<span className="animate-pulse">…</span>
+          </h2>
+          <p className="text-sm text-surface-400 dark:text-surface-500">
+            分析 <span className="font-medium text-surface-700 dark:text-surface-300">{projectName}</span>
+            {progress && progress.total > 0 && (
+              <> · {phaseLabel(progress.phase)} {progress.current}/{progress.total}</>
+            )}
+            {progress?.phase === 'ai' && (
+              <> · AI 智能复核中</>
+            )}
+          </p>
+          {progress && progress.total > 0 && progress.phase !== 'ai' && (
+            <div className="mt-4 max-w-xs mx-auto">
+              <div className="h-1.5 rounded-full bg-surface-100 dark:bg-surface-800 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-brand-500 to-brand-600 transition-all duration-300"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <div className="text-[11px] text-surface-400 mt-1">{pct}%</div>
+            </div>
+          )}
+          {progress?.phase === 'ai' && (
+            <div className="mt-4 max-w-xs mx-auto">
+              <div className="h-1.5 rounded-full bg-surface-100 dark:bg-surface-800 overflow-hidden relative">
+                <div className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-purple-500 to-transparent animate-pulse-soft" />
+              </div>
+              <div className="text-[11px] text-purple-600 dark:text-purple-400 mt-1 flex items-center justify-center gap-1">
+                <Sparkles size={11} className="animate-pulse-soft" /> AI 复核中…
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 实时日志面板 */}
+        <div className="card overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-2.5 border-b border-surface-100 dark:border-surface-800">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+              <span className="text-xs font-semibold text-surface-700 dark:text-surface-300">实时日志</span>
+              <span className="text-[11px] text-surface-400">({logs.length} 条)</span>
+            </div>
+          </div>
+          <div className="bg-surface-950 dark:bg-surface-950 max-h-80 overflow-y-auto p-3 font-mono text-[12px]">
+            {logs.length === 0 ? (
+              <div className="text-surface-500 italic">等待后端进度事件…</div>
+            ) : (
+              logs.map((log, idx) => {
+                const time = new Date(log.time).toLocaleTimeString('zh-CN', { hour12: false })
+                const colorClass =
+                  log.level === 'phase' ? 'text-brand-400' :
+                  log.level === 'success' ? 'text-green-400' :
+                  log.level === 'warn' ? 'text-amber-400' :
+                  'text-surface-300'
+                return (
+                  <div key={idx} className="flex gap-2 leading-5">
+                    <span className="text-surface-600 flex-shrink-0">{time}</span>
+                    <span className={clsx('flex-shrink-0', colorClass)}>
+                      {log.level === 'phase' ? '▶' : log.level === 'success' ? '✓' : log.level === 'warn' ? '⚠' : '·'}
+                    </span>
+                    <span className={clsx('flex-1 break-words', colorClass)}>{log.text}</span>
+                  </div>
+                )
+              })
+            )}
+            <div ref={logEndRef} />
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

@@ -1,16 +1,17 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useRef, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
+import * as api from '../../services/api'
 import {
   AlertTriangle, AlertCircle, Info, HelpCircle, Search,
-  ChevronRight, FileText, BarChart3, Filter,
-  FolderOpen, X,
+  ChevronDown, ChevronRight, FileText, BarChart3, Filter,
+  FolderOpen, X, Layers, LayoutList, Copy, Eye, Check, Code2, Loader2,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { Pagination } from '../common'
 import {
   RULE_CATEGORY_LABELS,
-  type Severity, type RuleCategory,
+  type Severity, type RuleCategory, type ScanIssue,
 } from '../../types'
 
 const PAGE_SIZE = 20
@@ -25,19 +26,56 @@ const SEVERITY_CONFIG: Record<
   hint: { icon: HelpCircle, color: 'text-surface-500', bg: 'bg-surface-50', label: 'Hint' },
 }
 
+type ViewMode = 'grouped' | 'list'
+
+/** 按 ruleId 归类的问题组 */
+interface IssueGroup {
+  ruleId: string
+  ruleName: string
+  category: RuleCategory
+  severity: Severity
+  /** 该规则最常见的 message（用作卡片摘要） */
+  message: string
+  suggestion: string
+  occurrences: Array<{
+    file: string
+    line: number
+    column: number
+    snippet: string
+    message: string
+  }>
+  /** 受影响的去重文件数 */
+  fileCount: number
+  /** 出现总次数 */
+  count: number
+}
+
 export default function ResultsPage() {
   const scanResult = useStore(s => s.scanResult)
   const selectedIssue = useStore(s => s.selectedIssue)
   const setSelectedIssue = useStore(s => s.setSelectedIssue)
+  const project = useStore(s => s.project)
 
   const [severityFilters, setSeverityFilters] = useState<Set<Severity>>(new Set())
   const [searchQuery, setSearchQuery] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<string>('')
+  const [viewMode, setViewMode] = useState<ViewMode>('grouped')
   const [currentPage, setCurrentPage] = useState(0)
+  const [codePreview, setCodePreview] = useState<{
+    file: string
+    line: number
+    project: string
+    entries: api.CodeLine[]
+    ruleName: string
+    message: string
+    suggestion: string
+    severity: Severity
+  } | null>(null)
+  const [toast, setToast] = useState<string>('')
 
   const issues = scanResult?.issues ?? []
 
-  // Filtered issues
+  // Filtered issues (先按搜索/分类/严重级过滤，再聚合)
   const filtered = useMemo(() => {
     return issues.filter(issue => {
       if (severityFilters.size > 0 && !severityFilters.has(issue.severity)) return false
@@ -54,8 +92,53 @@ export default function ResultsPage() {
     })
   }, [issues, severityFilters, searchQuery, categoryFilter])
 
-  // Pagination
-  const totalPages = Math.ceil(filtered.length / PAGE_SIZE)
+  /** 分组视图：按 ruleId 归类 */
+  const grouped = useMemo<IssueGroup[]>(() => {
+    const map = new Map<string, IssueGroup>()
+    for (const issue of filtered) {
+      const existing = map.get(issue.ruleId)
+      if (existing) {
+        existing.occurrences.push({
+          file: issue.file,
+          line: issue.line,
+          column: issue.column,
+          snippet: issue.snippet,
+          message: issue.message,
+        })
+        existing.count++
+        if (!existing.suggestion && issue.suggestion) existing.suggestion = issue.suggestion
+      } else {
+        map.set(issue.ruleId, {
+          ruleId: issue.ruleId,
+          ruleName: issue.ruleName,
+          category: issue.category,
+          severity: issue.severity,
+          message: issue.message,
+          suggestion: issue.suggestion || '',
+          occurrences: [{
+            file: issue.file,
+            line: issue.line,
+            column: issue.column,
+            snippet: issue.snippet,
+            message: issue.message,
+          }],
+          fileCount: 1,
+          count: 1,
+        })
+      }
+    }
+    // 计算 fileCount + 按 count 降序
+    const groups = Array.from(map.values())
+    for (const g of groups) {
+      g.fileCount = new Set(g.occurrences.map(o => o.file)).size
+    }
+    return groups.sort((a, b) => b.count - a.count)
+  }, [filtered])
+
+  // 分页
+  const totalItems = viewMode === 'grouped' ? grouped.length : filtered.length
+  const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE))
+  const pageGroups = grouped.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
   const pageIssues = filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
 
   const toggleSeverity = (sev: Severity) => {
@@ -96,7 +179,6 @@ export default function ResultsPage() {
     { severity: 'hint', count: summary.bySeverity.hint || 0 },
   ]
 
-  // Categories present in results
   const resultCategories = Object.keys(summary.byCategory).filter(c => summary.byCategory[c] > 0)
 
   return (
@@ -106,7 +188,7 @@ export default function ResultsPage() {
         <div>
           <h1 className="text-xl font-bold text-surface-900 dark:text-surface-100">检测结果</h1>
           <p className="text-sm text-surface-500 mt-1 dark:text-surface-400">
-            共 {summary.total} 个问题 · 扫描于 {new Date(scanResult.timestamp).toLocaleString('zh-CN')}
+            共 {summary.total} 个问题{viewMode === 'grouped' && ` · ${grouped.length} 条规则`} · 扫描于 {new Date(scanResult.timestamp).toLocaleString('zh-CN')}
           </p>
         </div>
         <div className="flex gap-2">
@@ -172,6 +254,36 @@ export default function ResultsPage() {
               </button>
             )
           })}
+
+          <div className="flex-1" />
+
+          {/* 视图模式切换 */}
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-surface-100 dark:bg-surface-800">
+            <button
+              onClick={() => { setViewMode('grouped'); setCurrentPage(0) }}
+              className={clsx(
+                'flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium transition-colors',
+                viewMode === 'grouped'
+                  ? 'bg-white text-brand-700 shadow-sm dark:bg-surface-900 dark:text-brand-400'
+                  : 'text-surface-500 dark:text-surface-400'
+              )}
+              title="按规则归类（推荐）"
+            >
+              <Layers size={12} /> 分组
+            </button>
+            <button
+              onClick={() => { setViewMode('list'); setCurrentPage(0) }}
+              className={clsx(
+                'flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium transition-colors',
+                viewMode === 'list'
+                  ? 'bg-white text-brand-700 shadow-sm dark:bg-surface-900 dark:text-brand-400'
+                  : 'text-surface-500 dark:text-surface-400'
+              )}
+              title="按问题逐条列出"
+            >
+              <LayoutList size={12} /> 列表
+            </button>
+          </div>
         </div>
         <div className="flex gap-3">
           <div className="flex-1 relative">
@@ -209,119 +321,470 @@ export default function ResultsPage() {
 
       {/* Issue list */}
       <div className="card overflow-hidden">
-        {pageIssues.length === 0 ? (
-          <div className="p-12 text-center">
-            <Search size={32} className="text-surface-300 mx-auto mb-2 dark:text-surface-600" />
-            <p className="text-sm text-surface-400 dark:text-surface-500">
-              {filtered.length === 0 ? '未找到匹配的问题' : '本页无数据'}
-            </p>
-          </div>
-        ) : (
-          <div className="divide-y divide-surface-50 dark:divide-surface-800">
-            {pageIssues.map((issue, idx) => {
-              const config = SEVERITY_CONFIG[issue.severity]
-              const isSelected = selectedIssue?.id === issue.id && selectedIssue?.file === issue.file && selectedIssue?.line === issue.line
-              const compositeKey = `${issue.id}-${issue.file}-${issue.line}-${idx}`
-              return (
-                <IssueRow
-                  key={compositeKey}
-                  issue={issue}
-                  isSelected={isSelected}
-                  onClick={() => setSelectedIssue(isSelected ? null : issue)}
+          {viewMode === 'grouped' ? (
+          pageGroups.length === 0 ? (
+            <div className="p-12 text-center">
+              <Search size={32} className="text-surface-300 mx-auto mb-2 dark:text-surface-600" />
+              <p className="text-sm text-surface-400 dark:text-surface-500">未找到匹配的规则</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-surface-50 dark:divide-surface-800">
+              {pageGroups.map((group) => (
+                <GroupedIssueRow
+                  key={group.ruleId}
+                  group={group}
+                  onSelectIssue={setSelectedIssue}
+                  selectedIssue={selectedIssue}
+                  projectPath={project?.path || ''}
+                  onShowCode={(file, line, ruleName, message, suggestion, severity) => {
+                    setCodePreview({ file, line, project: project?.path || '', entries: [], ruleName, message, suggestion, severity })
+                    api.readFileContext(project?.path || '', file, line, 8)
+                      .then(res => setCodePreview(prev => prev && prev.file === file && prev.line === line ? { ...prev, entries: res.entries } : prev))
+                      .catch(err => setToast('读取文件失败: ' + (err instanceof Error ? err.message : String(err))))
+                  }}
+                  onCopy={(text) => {
+                    navigator.clipboard?.writeText(text).then(() => {
+                      setToast('已复制到剪贴板: ' + text)
+                    }).catch(() => setToast('复制失败'))
+                  }}
                 />
-              )
-            })}
-          </div>
+              ))}
+            </div>
+          )
+        ) : (
+          pageIssues.length === 0 ? (
+            <div className="p-12 text-center">
+              <Search size={32} className="text-surface-300 mx-auto mb-2 dark:text-surface-600" />
+              <p className="text-sm text-surface-400 dark:text-surface-500">
+                {filtered.length === 0 ? '未找到匹配的问题' : '本页无数据'}
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-surface-50 dark:divide-surface-800">
+              {pageIssues.map((issue, idx) => {
+                const compositeKey = `${issue.id}-${issue.file}-${issue.line}-${idx}`
+                return (
+                  <FlatIssueRow
+                    key={compositeKey}
+                    issue={issue}
+                    onClick={() => setSelectedIssue(issue)}
+                  />
+                )
+              })}
+            </div>
+          )
         )}
 
-        {/* Pagination */}
         <Pagination
           currentPage={currentPage}
           totalPages={totalPages}
-          totalItems={filtered.length}
+          totalItems={totalItems}
           onPageChange={setCurrentPage}
         />
+      </div>
+
+      {/* Toast 提示 */}
+      {toast && (
+        <Toast message={toast} onClose={() => setToast('')} />
+      )}
+
+      {/* 代码预览模态框 */}
+      {codePreview && (
+        <CodePreviewModal
+          {...codePreview}
+          onClose={() => setCodePreview(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+// ============================================================
+// Toast
+// ============================================================
+
+function Toast({ message, onClose }: { message: string; onClose: () => void }) {
+  useEffect(() => {
+    const t = setTimeout(onClose, 2000)
+    return () => clearTimeout(t)
+  }, [message, onClose])
+  return (
+    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg bg-surface-900 text-white text-xs font-medium shadow-lg animate-fade-in dark:bg-surface-100 dark:text-surface-900">
+      <div className="flex items-center gap-2">
+        <Check size={14} />
+        <span className="max-w-md truncate">{message}</span>
       </div>
     </div>
   )
 }
 
 // ============================================================
-// Issue Row (expandable)
+// 代码预览模态框
 // ============================================================
 
-function IssueRow({
-  issue, isSelected, onClick,
+function CodePreviewModal({
+  file, line, project, entries, ruleName, message, suggestion, severity, onClose,
 }: {
-  issue: import('../../types').ScanIssue
+  file: string
+  line: number
+  project: string
+  entries: api.CodeLine[]
+  ruleName: string
+  message: string
+  suggestion: string
+  severity: Severity
+  onClose: () => void
+}) {
+  const config = SEVERITY_CONFIG[severity]
+  const fileName = file.split('/').pop() || file
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-3xl max-h-[85vh] flex flex-col animate-scale-in"
+        onClick={e => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-4 border-b border-surface-200 dark:border-surface-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className={clsx('w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0', config.bg, 'dark:bg-opacity-30')}>
+              <config.icon size={16} className={config.color} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-surface-900 dark:text-surface-100 truncate">{ruleName}</div>
+              <div className="text-xs text-surface-500 dark:text-surface-400 flex items-center gap-1.5 truncate">
+                <FolderOpen size={11} />
+                <span className="truncate" title={file}>{fileName}</span>
+                <span>·</span>
+                <span>行 {line}</span>
+              </div>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-surface-400 hover:text-surface-600 dark:text-surface-500 dark:hover:text-surface-300"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {/* 规则说明 */}
+          <div>
+            <div className="text-xs font-semibold text-surface-500 uppercase mb-1.5 dark:text-surface-400">规则说明</div>
+            <p className="text-sm text-surface-700 dark:text-surface-300">{message}</p>
+          </div>
+
+          {/* 代码上下文 */}
+          <div>
+            <div className="text-xs font-semibold text-surface-500 uppercase mb-1.5 dark:text-surface-400">代码上下文</div>
+            <div className="bg-surface-950 text-surface-100 rounded-lg overflow-hidden text-xs font-mono">
+              {entries.length === 0 ? (
+                <div className="p-6 text-center text-surface-500">
+                  <Loader2 className="inline animate-spin mr-2" size={14} />
+                  加载中…
+                </div>
+              ) : (
+                <pre className="overflow-x-auto">
+                  {entries.map(e => (
+                    <div
+                      key={e.num}
+                      className={clsx(
+                        'flex px-3 py-0.5',
+                        e.focus && 'bg-amber-900/40 border-l-2 border-amber-400 -ml-0.5 pl-[calc(0.75rem-2px)]'
+                      )}
+                    >
+                      <span className={clsx(
+                        'w-12 text-right pr-3 flex-shrink-0 select-none',
+                        e.focus ? 'text-amber-300' : 'text-surface-600'
+                      )}>{e.num}</span>
+                      <span className={clsx(
+                        'flex-shrink-0 mr-2',
+                        e.focus ? 'text-amber-400' : 'text-surface-700'
+                      )}>│</span>
+                      <span className={clsx(
+                        'whitespace-pre',
+                        e.focus ? 'text-amber-50' : 'text-surface-200'
+                      )}>{e.text || ' '}</span>
+                    </div>
+                  ))}
+                </pre>
+              )}
+            </div>
+          </div>
+
+          {/* 修复建议 */}
+          {suggestion && (
+            <div>
+              <div className="text-xs font-semibold text-green-600 uppercase mb-1.5 dark:text-green-400">修复建议</div>
+              <p className="text-sm text-surface-700 bg-green-50/50 rounded-lg p-3 dark:text-surface-300 dark:bg-green-900/20">{suggestion}</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ============================================================
+// 分组视图的 Issue 行（按规则归类）
+// ============================================================
+
+function GroupedIssueRow({
+  group, onSelectIssue, selectedIssue, projectPath, onShowCode, onCopy,
+}: {
+  group: IssueGroup
+  onSelectIssue: (i: ScanIssue | null) => void
+  selectedIssue: ScanIssue | null
+  projectPath: string
+  onShowCode: (file: string, line: number, ruleName: string, message: string, suggestion: string, severity: Severity) => void
+  onCopy: (text: string) => void
+}) {
+  const config = SEVERITY_CONFIG[group.severity]
+  const [expanded, setExpanded] = useState(false) // 默认折叠
+
+  // 按文件去重并计算每个文件的命中行
+  const fileMap = new Map<string, { count: number; lines: number[] }>()
+  for (const occ of group.occurrences) {
+    const existing = fileMap.get(occ.file)
+    if (existing) {
+      existing.count++
+      existing.lines.push(occ.line)
+    } else {
+      fileMap.set(occ.file, { count: 1, lines: [occ.line] })
+    }
+  }
+  const fileEntries = Array.from(fileMap.entries())
+    .map(([file, info]) => ({
+      file,
+      count: info.count,
+      lines: info.lines.sort((a, b) => a - b),
+    }))
+    .sort((a, b) => b.count - a.count)
+
+  return (
+    <div>
+      {/* 主行：规则 + 统计 — 整行可点击展开 */}
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="flex items-start gap-3 p-4 w-full text-left hover:bg-surface-50/50 dark:hover:bg-surface-800/50 transition-colors"
+      >
+        <div className={clsx('w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5', config.bg, 'dark:bg-opacity-30')}>
+          <config.icon size={18} className={config.color} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-sm font-semibold text-surface-900 dark:text-surface-100">{group.ruleName}</span>
+            <span className={clsx('badge', `badge-${group.severity === 'error' ? 'error' : group.severity === 'warning' ? 'warning' : group.severity === 'info' ? 'info' : 'hint'}`)}>
+              {config.label}
+            </span>
+            <span className="badge badge-brand">
+              {group.count} 次 · {fileEntries.length} 文件
+            </span>
+          </div>
+          <p className="text-sm text-surface-600 mt-1 dark:text-surface-300 line-clamp-2">{group.message}</p>
+          <div className="text-xs text-surface-400 mt-1.5 flex items-center gap-2 dark:text-surface-500">
+            <span>规则 ID: {group.ruleId}</span>
+            <span>·</span>
+            <span>类别: {RULE_CATEGORY_LABELS[group.category]}</span>
+          </div>
+        </div>
+        <div className="flex-shrink-0 mt-1">
+          {expanded
+            ? <ChevronDown size={16} className="text-surface-400" />
+            : <ChevronRight size={16} className="text-surface-400" />}
+        </div>
+      </button>
+
+      {/* 文件清单（展开后才显示） */}
+      {expanded && (
+        <div className="px-4 pb-4 pl-16 space-y-1.5">
+          {fileEntries.map((entry) => {
+            const fileName = entry.file.split('/').pop() || entry.file
+            const dir = entry.file.includes('/') ? entry.file.substring(0, entry.file.lastIndexOf('/')) : ''
+            return (
+              <FileOccurrenceRow
+                key={entry.file}
+                file={entry.file}
+                fileName={fileName}
+                dir={dir}
+                lines={entry.lines}
+                count={entry.count}
+                severity={group.severity}
+                message={group.message}
+                ruleName={group.ruleName}
+                ruleId={group.ruleId}
+                suggestion={group.suggestion}
+                isSelected={selectedIssue?.ruleId === group.ruleId && selectedIssue?.file === entry.file}
+                onSelectIssue={onSelectIssue}
+                onShowCode={onShowCode}
+                onCopy={onCopy}
+              />
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// 文件级：显示一行行号列表，点击展开代码片段
+function FileOccurrenceRow({
+  file, fileName, dir, lines, count, severity, message, ruleName, ruleId, suggestion,
+  isSelected, onSelectIssue, onShowCode, onCopy,
+}: {
+  file: string
+  fileName: string
+  dir: string
+  lines: number[]
+  count: number
+  severity: Severity
+  message: string
+  ruleName: string
+  ruleId: string
+  suggestion: string
   isSelected: boolean
+  onSelectIssue: (i: ScanIssue | null) => void
+  onShowCode: (file: string, line: number, ruleName: string, message: string, suggestion: string, severity: Severity) => void
+  onCopy: (text: string) => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const config = SEVERITY_CONFIG[severity]
+  const lineSummary = summarizeLines(lines)
+
+  const copyAllLines = () => {
+    onCopy(`${file}:${lineSummary}`)
+  }
+
+  return (
+    <div className={clsx(
+      'rounded-lg border transition-colors',
+      isSelected
+        ? 'border-brand-300 bg-brand-50/50 dark:border-brand-700 dark:bg-brand-900/20'
+        : 'border-surface-100 dark:border-surface-800'
+    )}>
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="w-full flex items-center gap-2.5 p-2.5 text-left hover:bg-surface-50 dark:hover:bg-surface-800/50 rounded-lg"
+      >
+        {expanded
+          ? <ChevronDown size={14} className="text-surface-400 flex-shrink-0" />
+          : <ChevronRight size={14} className="text-surface-400 flex-shrink-0" />}
+        <FolderOpen size={13} className="text-surface-400 flex-shrink-0" />
+        <div className="flex-1 min-w-0">
+          <div className="text-xs font-medium text-surface-800 dark:text-surface-200 truncate">{fileName}</div>
+          <div className="text-[11px] text-surface-400 truncate font-mono">{dir}</div>
+        </div>
+        <span className="text-[11px] text-surface-500 dark:text-surface-400 font-mono whitespace-nowrap">
+          {lineSummary}
+        </span>
+        <span className={clsx('text-[11px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0', config.bg, config.color, 'dark:bg-opacity-30')}>
+          ×{count}
+        </span>
+      </button>
+      {expanded && (
+        <div className="px-2.5 pb-2.5 space-y-1.5">
+          <div className="flex items-center gap-2 text-[11px] text-surface-500 dark:text-surface-400 px-2">
+            <span>点击行号复制单行位置</span>
+            <span className="text-surface-300">|</span>
+            <span>查看代码可看上下文</span>
+            <button
+              onClick={copyAllLines}
+              className="ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-surface-100 dark:hover:bg-surface-800 text-brand-600 dark:text-brand-400"
+            >
+              <Copy size={10} />
+              复制全部
+            </button>
+          </div>
+          {lines.map((line, idx) => (
+            <div
+              key={idx}
+              className="flex items-center gap-1 px-1 rounded text-[11px] font-mono text-surface-600 dark:text-surface-300 hover:bg-surface-100 dark:hover:bg-surface-800 transition-colors"
+            >
+              <button
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onCopy(`${file}:${line}`)
+                }}
+                className="w-16 py-1.5 px-2 text-left flex-shrink-0 hover:text-brand-600 dark:hover:text-brand-400"
+                title="复制文件:行号"
+              >
+                <span className="text-surface-400 dark:text-surface-500">L{line}</span>
+              </button>
+              <span className="text-surface-300 dark:text-surface-600 flex-shrink-0">│</span>
+              <button
+                onClick={() => onShowCode(file, line, ruleName, message, suggestion, severity)}
+                className="flex-1 py-1.5 px-2 text-left truncate text-surface-600 dark:text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 flex items-center gap-1.5 min-w-0"
+                title="查看代码上下文"
+              >
+                <Eye size={11} className="flex-shrink-0" />
+                <span className="truncate">查看上下文</span>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// 把连续行号折叠显示，如 [1,2,3,5,7,8,9] → "L1-3, L5, L7-9"
+function summarizeLines(lines: number[]): string {
+  if (lines.length === 0) return ''
+  if (lines.length <= 6) return 'L' + lines.join(', L')
+  const ranges: string[] = []
+  let start = lines[0]
+  let prev = lines[0]
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i] === prev + 1) {
+      prev = lines[i]
+    } else {
+      ranges.push(start === prev ? `L${start}` : `L${start}-${prev}`)
+      start = lines[i]
+      prev = lines[i]
+    }
+  }
+  ranges.push(start === prev ? `L${start}` : `L${start}-${prev}`)
+  return ranges.join(', ')
+}
+
+// ============================================================
+// 列表视图的 Issue 行（保留原行为作 fallback）
+// ============================================================
+
+function FlatIssueRow({
+  issue, onClick,
+}: {
+  issue: ScanIssue
   onClick: () => void
 }) {
   const config = SEVERITY_CONFIG[issue.severity]
   const fileName = issue.file.split('/').pop() || issue.file
 
   return (
-    <div>
-      <button
-        onClick={onClick}
-        className={clsx(
-          'flex items-start gap-3 w-full p-4 text-left transition-colors',
-          isSelected ? 'bg-brand-50/50 dark:bg-brand-900/20' : 'hover:bg-surface-50/50 dark:hover:bg-surface-800/50'
-        )}
-      >
-        <div className={clsx('w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5', config.bg, 'dark:bg-opacity-30')}>
-          <config.icon size={16} className={config.color} />
+    <button
+      onClick={onClick}
+      className="flex items-start gap-3 w-full p-4 text-left hover:bg-surface-50/50 dark:hover:bg-surface-800/50 transition-colors"
+    >
+      <div className={clsx('w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5', config.bg, 'dark:bg-opacity-30')}>
+        <config.icon size={16} className={config.color} />
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-sm font-medium text-surface-900 dark:text-surface-100">{issue.ruleName}</span>
+          <span className={clsx('badge', `badge-${issue.severity === 'error' ? 'error' : issue.severity === 'warning' ? 'warning' : issue.severity === 'info' ? 'info' : 'hint'}`)}>
+            {config.label}
+          </span>
         </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm font-medium text-surface-900 dark:text-surface-100">{issue.ruleName}</span>
-            <span className={clsx('badge', `badge-${issue.severity === 'error' ? 'error' : issue.severity === 'warning' ? 'warning' : issue.severity === 'info' ? 'info' : 'hint'}`)}>
-              {config.label}
-            </span>
-          </div>
-          <div className="text-xs text-surface-400 mt-1 flex items-center gap-2 dark:text-surface-500">
-            <FolderOpen size={12} />
-            <span className="truncate" title={issue.file}>{issue.file}</span>
-            <span>·</span>
-            <span>行 {issue.line}:{issue.column}</span>
-          </div>
-          <p className="text-sm text-surface-600 mt-1 truncate dark:text-surface-300">{issue.message}</p>
+        <div className="text-xs text-surface-400 mt-1 flex items-center gap-2 dark:text-surface-500">
+          <FolderOpen size={12} />
+          <span className="truncate" title={issue.file}>{fileName}</span>
+          <span>·</span>
+          <span>行 {issue.line}:{issue.column}</span>
         </div>
-        <ChevronRight
-          size={16}
-          className={clsx(
-            'text-surface-300 flex-shrink-0 mt-1 transition-transform dark:text-surface-600',
-            isSelected && 'rotate-90'
-          )}
-        />
-      </button>
-
-      {/* Expanded detail */}
-      {isSelected && (
-        <div className="px-4 pb-4 pl-16 space-y-3">
-          <div>
-            <h4 className="text-xs font-semibold text-surface-500 uppercase mb-1 dark:text-surface-400">完整信息</h4>
-            <p className="text-sm text-surface-700 dark:text-surface-300">{issue.message}</p>
-          </div>
-          <div>
-            <h4 className="text-xs font-semibold text-surface-500 uppercase mb-1 dark:text-surface-400">代码片段</h4>
-            <pre className="bg-surface-900 text-surface-100 rounded-lg p-3 text-xs font-mono overflow-x-auto dark:bg-surface-950">
-              <span className="text-surface-500 dark:text-surface-400">{issue.line} │ </span>{issue.snippet}
-            </pre>
-          </div>
-          {issue.suggestion && (
-            <div>
-              <h4 className="text-xs font-semibold text-green-600 uppercase mb-1 dark:text-green-400">修复建议</h4>
-              <p className="text-sm text-surface-600 bg-green-50/50 rounded-lg p-3 dark:text-surface-300 dark:bg-green-900/20">{issue.suggestion}</p>
-            </div>
-          )}
-          <div className="flex items-center gap-2 text-xs text-surface-400 dark:text-surface-500">
-            <span>规则 ID: {issue.ruleId}</span>
-            <span>·</span>
-            <span>类别: {RULE_CATEGORY_LABELS[issue.category]}</span>
-          </div>
-        </div>
-      )}
-    </div>
+        <p className="text-sm text-surface-600 mt-1 truncate dark:text-surface-300">{issue.message}</p>
+      </div>
+    </button>
   )
 }

@@ -3,12 +3,14 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +34,8 @@ type Router struct {
 	mu              sync.RWMutex
 	customRuleMu    sync.RWMutex
 	aiConfigMu      sync.RWMutex
+	// progressBus 广播扫描进度给 SSE 订阅者
+	progressBus *ProgressBus
 }
 
 const customRulesFile = "custom-rules.json"
@@ -44,11 +48,56 @@ func NewRouter() *Router {
 		scanStore:       make(map[string]*models.ScanResult),
 		profileStore:    make(map[string]*models.CheckProfile),
 		customRuleStore: make(map[string]models.CheckRule),
+		progressBus:     NewProgressBus(),
 	}
 	r.loadCustomRules()
 	r.loadAIConfig()
 	r.setupRoutes()
 	return r
+}
+
+// ============================================================
+// ProgressBus — 进度广播，给 SSE 订阅者用
+// ============================================================
+
+type ProgressBus struct {
+	mu          sync.RWMutex
+	subscribers map[chan checker.ProgressEvent]bool
+}
+
+func NewProgressBus() *ProgressBus {
+	return &ProgressBus{subscribers: make(map[chan checker.ProgressEvent]bool)}
+}
+
+// Subscribe 返回一个新的事件 channel。调用方必须在不需要时 Unsubscribe。
+func (pb *ProgressBus) Subscribe() chan checker.ProgressEvent {
+	ch := make(chan checker.ProgressEvent, 200)
+	pb.mu.Lock()
+	pb.subscribers[ch] = true
+	pb.mu.Unlock()
+	return ch
+}
+
+func (pb *ProgressBus) Unsubscribe(ch chan checker.ProgressEvent) {
+	pb.mu.Lock()
+	if _, ok := pb.subscribers[ch]; ok {
+		delete(pb.subscribers, ch)
+		close(ch)
+	}
+	pb.mu.Unlock()
+}
+
+// Publish 非阻塞广播（丢弃没人接的事件）
+func (pb *ProgressBus) Publish(ev checker.ProgressEvent) {
+	pb.mu.RLock()
+	defer pb.mu.RUnlock()
+	for ch := range pb.subscribers {
+		select {
+		case ch <- ev:
+		default:
+			// 订阅者太慢，丢弃这条
+		}
+	}
 }
 
 // loadCustomRules loads custom rules from the JSON file
@@ -96,6 +145,7 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/config/ai/models", r.handleAIConfigModels)
 	r.mux.HandleFunc("/api/scan", r.handleScan)
 	r.mux.HandleFunc("/api/scan/ai", r.handleAIScan)
+	r.mux.HandleFunc("/api/scan/progress", r.handleScanProgress)
 	r.mux.HandleFunc("/api/project/detect", r.handleDetectProject)
 	r.mux.HandleFunc("/api/quality/report", r.handleQualityReport)
 	r.mux.HandleFunc("/api/quality/improvements", r.handleImprovements)
@@ -104,6 +154,7 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/profiles", r.handleProfiles)
 	r.mux.HandleFunc("/api/profiles/", r.handleProfileByID)
 	r.mux.HandleFunc("/api/fs/list", r.handleFsList)
+	r.mux.HandleFunc("/api/fs/read", r.handleFsRead)
 	r.mux.HandleFunc("/api/fs/cwd", r.handleFsCwd)
 	r.mux.HandleFunc("/api/fs/roots", r.handleFsRoots)
 	r.mux.HandleFunc("/api/fs/locate", r.handleFsLocate)
@@ -244,7 +295,12 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 	svc := ai.NewService(*aiCfg)
 	violations, err := svc.OptimizeRules(request.Content, request.Name)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "AI 优化规则失败: "+err.Error())
+		// 截断长错误信息，避免前端报错时显示一大坨
+		msg := err.Error()
+		if len(msg) > 300 {
+			msg = msg[:300] + "…"
+		}
+		writeError(w, http.StatusBadGateway, "AI 优化规则失败: "+msg)
 		return
 	}
 
@@ -591,6 +647,9 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 
 	// Run checks
 	engine := checker.NewEngine(applicableRules)
+	engine.OnProgress = func(ev checker.ProgressEvent) {
+		r.progressBus.Publish(ev)
+	}
 	issues, fileReports := engine.RunChecks(absPath, fileList.Files, applicableRules)
 
 	// Build summary
@@ -884,6 +943,94 @@ type FsListResponse struct {
 	Path    string    `json:"path"`
 	Parent  string    `json:"parent"`
 	Entries []FsEntry `json:"entries"`
+}
+
+// GET /api/fs/read?project=xxx&file=xxx&line=N&context=M
+//   - project: 项目根目录（绝对路径）
+//   - file: 相对项目的文件路径
+//   - line: 目标行号
+//   - context: 上下文行数（默认 5）
+func (r *Router) handleFsRead(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "GET" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	q := req.URL.Query()
+	projectPath := q.Get("project")
+	filePath := q.Get("file")
+	if projectPath == "" || filePath == "" {
+		writeError(w, http.StatusBadRequest, "project and file parameters are required")
+		return
+	}
+
+	line := 0
+	if v := q.Get("line"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			line = n
+		}
+	}
+	context := 5
+	if v := q.Get("context"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			context = n
+		}
+	}
+	if context < 1 {
+		context = 5
+	}
+	if context > 50 {
+		context = 50
+	}
+
+	// 安全：禁止 ../ 跳出项目目录
+	absProject, _ := filepath.Abs(projectPath)
+	cleanFile := filepath.Clean(filePath)
+	if strings.HasPrefix(cleanFile, "..") || filepath.IsAbs(cleanFile) {
+		writeError(w, http.StatusBadRequest, "非法文件路径")
+		return
+	}
+	absPath := filepath.Join(absProject, cleanFile)
+
+	content, err := os.ReadFile(absPath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "无法读取文件: "+err.Error())
+		return
+	}
+
+	lines := strings.Split(string(content), "\n")
+	if line <= 0 {
+		line = 1
+	}
+	start := line - context
+	if start < 0 {
+		start = 0
+	}
+	end := line + context + 1
+	if end > len(lines) {
+		end = len(lines)
+	}
+
+	type LineEntry struct {
+		Num   int    `json:"num"`
+		Text  string `json:"text"`
+		Focus bool   `json:"focus"`
+	}
+	entries := make([]LineEntry, 0, end-start)
+	for i := start; i < end; i++ {
+		entries = append(entries, LineEntry{
+			Num:   i + 1,
+			Text:  lines[i],
+			Focus: i+1 == line,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"project": absProject,
+		"file":    filePath,
+		"line":    line,
+		"entries": entries,
+	})
 }
 
 // GET /api/fs/list?path=xxx
@@ -1528,16 +1675,23 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// AI service
-	aiSvc := ai.NewService(*aiCfg)
+	// AI service — 深拷贝防止并发修改原配置
+	deref := *aiCfg
+	aiSvc := ai.NewService(deref)
+
+	log.Println("[AI SCAN] Phase 1: regex scan started, rules:", len(filtered), "files:", len(fileList.Files))
 
 	// Phase 2: Run regex scan to get candidate files
 	engine := checker.NewEngine(filtered)
+	engine.OnProgress = func(ev checker.ProgressEvent) {
+		r.progressBus.Publish(ev)
+	}
 	allIssues, fileReports := engine.RunChecks(absPath, fileList.Files, filtered)
 
-	// Phase 3: AI review — send top issues to AI for enhanced analysis
+	log.Println("[AI SCAN] Regex scan done, issues:", len(allIssues))
+
+	// Phase 3: AI review — send the single worst file to AI for enhanced analysis
 	aiIssues := make([]models.ScanIssue, 0)
-	// Pick up to 5 worst files for AI review
 	reviewedFiles := 0
 	issueOffset := len(allIssues)
 
@@ -1545,7 +1699,7 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 		if fr.IssuesFound == 0 {
 			continue
 		}
-		if reviewedFiles >= 3 {
+		if reviewedFiles >= 1 {
 			break
 		}
 		reviewedFiles++
@@ -1553,21 +1707,27 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 		fullPath := filepath.Join(absPath, fr.Path)
 		codeBytes, err := os.ReadFile(fullPath)
 		if err != nil {
+			log.Println("[AI SCAN] Skip file", fr.Path, "read error:", err)
 			continue
 		}
 		code := string(codeBytes)
-		if len(code) > 8000 {
-			code = code[:8000]
+		if len(code) > 4000 {
+			code = code[:4000]
 		}
 
 		lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
 
-		// AI reviews the file
-		violations, err := aiSvc.AnalyzeWithRules(fr.Path, lang, code, filtered, 500)
+		log.Println("[AI SCAN] AI reviewing file:", fr.Path, "issues:", fr.IssuesFound, "bytes sent:", len(code))
+
+		// AI reviews the file (with 60s timeout via http client)
+		violations, err := aiSvc.AnalyzeWithRules(fr.Path, lang, code, filtered, 300)
 		if err != nil {
-			fr.Error = fmt.Sprintf("AI 分析失败: %v", err)
+			log.Println("[AI SCAN] AI review FAILED for", fr.Path, ":", err)
+			fr.Error = fmt.Sprintf("AI 分析跳过: %v", err)
 			continue
 		}
+
+		log.Println("[AI SCAN] AI review DONE for", fr.Path, ":", len(violations), "violations found")
 
 		for _, v := range violations {
 			issueOffset++
@@ -1584,6 +1744,9 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 			})
 		}
 	}
+
+	log.Println("[AI SCAN] AI phase done, total regex issues:", len(allIssues), "AI issues:", len(aiIssues))
+	r.progressBus.Publish(checker.ProgressEvent{Type: "done", Phase: "ai", Message: fmt.Sprintf("AI 复核完成，新增 %d 个智能识别问题", len(aiIssues))})
 
 	// Merge results
 	allIssues = append(allIssues, aiIssues...)
@@ -1619,5 +1782,58 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 	r.scanStore[scanID] = result
 	r.mu.Unlock()
 
+	r.progressBus.Publish(checker.ProgressEvent{Type: "complete", Message: "扫描完成", Current: 1, Total: 1})
+
 	writeJSON(w, http.StatusOK, result)
+}
+
+// GET /api/scan/progress — SSE 进度流（前端 EventSource 消费）
+func (r *Router) handleScanProgress(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "GET" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "Streaming unsupported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+
+	ctx := req.Context()
+	ch := r.progressBus.Subscribe()
+	defer r.progressBus.Unsubscribe(ch)
+
+	// 初始注释让浏览器确认连接
+	fmt.Fprintf(w, ": connected\n\n")
+	flusher.Flush()
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			fmt.Fprintf(w, ": heartbeat\n\n")
+			flusher.Flush()
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			data, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			fmt.Fprintf(w, "data: %s\n\n", data)
+			flusher.Flush()
+		}
+	}
 }

@@ -60,6 +60,12 @@ interface AppState {
   initTheme: () => void
   backendOnline: boolean
   checkBackend: () => Promise<void>
+  // 扫描进度日志
+  scanLogs: Array<{ time: number; level: 'info' | 'phase' | 'success' | 'warn'; text: string }>
+  scanProgress: { current: number; total: number; phase: string } | null
+  appendScanLog: (level: 'info' | 'phase' | 'success' | 'warn', text: string) => void
+  setScanProgress: (p: { current: number; total: number; phase: string } | null) => void
+  clearScanLogs: () => void
 }
 
 /* ---- 主题辅助 ---- */
@@ -279,4 +285,14 @@ export const useStore = create<AppState>((set, get) => ({
       set({ backendOnline: false })
     }
   },
+
+  // 扫描进度日志
+  scanLogs: [],
+  scanProgress: null,
+  appendScanLog: (level, text) => {
+    const entry = { time: Date.now(), level, text }
+    set(s => ({ scanLogs: [...s.scanLogs.slice(-200), entry] }))
+  },
+  setScanProgress: (p) => set({ scanProgress: p }),
+  clearScanLogs: () => set({ scanLogs: [], scanProgress: null }),
 }))

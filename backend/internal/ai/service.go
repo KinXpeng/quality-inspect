@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ type Service struct {
 func NewService(config models.AIConfig) *Service {
 	return &Service{
 		config: config,
-		client: &http.Client{Timeout: 120 * time.Second},
+		client: &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -118,6 +119,11 @@ func (s *Service) GetConfig() models.AIConfig {
 
 // OptimizeRules sends raw MD documentation to AI and returns structured CheckRules
 func (s *Service) OptimizeRules(mdContent string, docName string) ([]aiViolation, error) {
+	// 限制 MD 长度避免 prompt 过大
+	if len(mdContent) > 6000 {
+		mdContent = mdContent[:6000] + "\n\n...(truncated)"
+	}
+
 	prompt := buildRuleOptimizerPrompt(mdContent, docName)
 
 	req := chatRequest{
@@ -125,56 +131,75 @@ func (s *Service) OptimizeRules(mdContent string, docName string) ([]aiViolation
 		Messages: []chatMessage{
 			{
 				Role: "system",
-				Content: `You are a code quality rule optimizer. Given raw rule documentation (often poorly formatted), extract and normalize it into precise, actionable detection rules. For each rule you MUST provide a valid regex pattern that would match the described violation in real code. Be specific about file types and patterns — do NOT leave pattern blank. Return ONLY a JSON object with "rules" array.`,
+				Content: `You are a code quality rule optimizer. Extract structured detection rules from raw documentation. Output ONLY valid JSON.`,
 			},
 			{
 				Role:    "user",
 				Content: prompt,
 			},
 		},
-		MaxTokens: 4000,
+		MaxTokens: 2000,
 	}
+
+	log.Printf("[AI OPTIMIZE] start: doc=%s model=%s endpoint=%s md_len=%d", docName, s.config.Model, s.config.Endpoint, len(mdContent))
 
 	body, err := s.callAPI(req)
 	if err != nil {
+		log.Printf("[AI OPTIMIZE] callAPI error: %v", err)
 		return nil, err
 	}
+	log.Printf("[AI OPTIMIZE] raw response (first 200): %s", truncate(body, 200))
 
-	return parseAIResponse(body)
+	violations, err := parseAIResponse(body)
+	if err != nil {
+		log.Printf("[AI OPTIMIZE] parse error: %v", err)
+		return nil, err
+	}
+	log.Printf("[AI OPTIMIZE] success: extracted %d rules", len(violations))
+	return violations, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "...(truncated)"
 }
 
 // buildRuleOptimizerPrompt constructs the prompt for AI rule optimization
 func buildRuleOptimizerPrompt(mdContent string, docName string) string {
-	return fmt.Sprintf(`Optimize the following rule documentation into a structured code quality checking rule set.
+	return fmt.Sprintf(`Extract structured detection rules from this rule documentation.
 
 Document: %s
 
 Content:
+"""
 %s
+"""
 
-Return a JSON array of rules with this exact structure:
+Output a JSON object with this structure (respond with ONLY the JSON, no markdown):
+
 {
   "violations": [
     {
       "ruleId": "CUSTOM-001",
+      "ruleName": "short rule name",
       "line": 0,
-      "severity": "error|warning|info",
-      "message": "description of the violation pattern",
-      "suggestion": "how to fix the violation",
-      "confidence": 1.0,
-      "code": "a real-world bad example code snippet that would trigger this rule"
+      "severity": "warning",
+      "message": "clear description of what the rule checks",
+      "suggestion": "how to fix violations",
+      "confidence": 0.9,
+      "code": "example of code that would violate this rule"
     }
   ]
 }
 
-Rules for optimization:
-1. Each rule MUST have a clear, specific pattern description (in the "message" field)
-2. Specify which file types are affected (e.g., ".js", ".ts", ".vue")
-3. Include real-world bad/good code examples
-4. Assign appropriate severity (warning for style, error for bugs/security)
-5. If the original doc describes a rule vaguely, infer reasonable defaults
-6. Every ruleId should be unique and start with "CUSTOM-"
-7. If the doc mentions console.log/debugger/var/TODO/hardcoded-password patterns, extract matching regex
+Guidelines:
+- Each violation corresponds to ONE rule extracted from the doc
+- ruleId format: "CUSTOM-001", "CUSTOM-002", ... (start at 001)
+- severity: "error" for bugs/security, "warning" for style, "info" for hints
+- If doc is vague, infer sensible defaults
+- Return 1-10 rules total
 `, docName, mdContent)
 }
 
@@ -332,7 +357,23 @@ func extractStreamContent(body []byte) string {
 
 // parseAIResponse extracts JSON from AI response (may be wrapped in markdown)
 func parseAIResponse(raw string) ([]aiViolation, error) {
-	// Try to find JSON block
+	// 处理 AI 返回的 markdown 包裹：```json ... ``` 或 ``` ... ```
+	if idx := strings.Index(raw, "```"); idx >= 0 {
+		// 找第一个代码块
+		start := idx + 3
+		// 跳过语言标签（json、JSON 等）
+		if nl := strings.Index(raw[start:], "\n"); nl >= 0 {
+			start += nl + 1
+		} else {
+			start = idx + 3
+		}
+		// 找结束
+		if end := strings.Index(raw[start:], "```"); end >= 0 {
+			raw = raw[start : start+end]
+		}
+	}
+
+	// 提取 JSON 对象
 	if idx := strings.Index(raw, "{"); idx >= 0 {
 		raw = raw[idx:]
 	}
@@ -340,9 +381,13 @@ func parseAIResponse(raw string) ([]aiViolation, error) {
 		raw = raw[:idx+1]
 	}
 
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("empty AI response after extraction")
+	}
+
 	var result aiResult
 	if err := json.Unmarshal([]byte(raw), &result); err != nil {
-		return nil, fmt.Errorf("parse AI response: %w\nraw: %s", err, raw[:min(len(raw), 500)])
+		return nil, fmt.Errorf("parse AI response: %w\nraw (first 500): %s", err, raw[:min(len(raw), 500)])
 	}
 
 	return result.Violations, nil

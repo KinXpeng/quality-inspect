@@ -227,7 +227,7 @@ export default function DashboardPage() {
           <span className="text-xs text-surface-400 uppercase tracking-wider mb-3 relative dark:text-surface-500">质量评分</span>
           <div className="flex items-baseline gap-1.5 relative">
             <span className="text-5xl font-extrabold text-surface-900 tracking-tight dark:text-surface-100">
-              {overallScore}
+              {Number(overallScore).toFixed(1)}
             </span>
             <span className="text-sm text-surface-400 dark:text-surface-500">/ 100</span>
           </div>
@@ -304,7 +304,7 @@ export default function DashboardPage() {
                       {item.grade}
                     </div>
                     <div>
-                      <div className="text-sm font-medium text-surface-800 dark:text-surface-200">{item.overallScore} 分</div>
+                      <div className="text-sm font-medium text-surface-800 dark:text-surface-200">{Number(item.overallScore).toFixed(1)} 分</div>
                       <div className="text-xs text-surface-400 dark:text-surface-500">{formatTime(item.timestamp)} · {item.totalIssues} 个问题</div>
                     </div>
                   </div>

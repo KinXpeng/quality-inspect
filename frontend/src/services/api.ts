@@ -172,6 +172,24 @@ export async function listAIModels(config: AIConfig): Promise<{ models: string[]
   return request('/config/ai/models', { method: 'POST', body: JSON.stringify(config) })
 }
 
+// ---- 读文件上下文（用于检测结果"查看代码"） ----
+
+export interface CodeLine {
+  num: number
+  text: string
+  focus: boolean
+}
+
+export async function readFileContext(
+  project: string,
+  file: string,
+  line: number,
+  context = 5
+): Promise<{ project: string; file: string; line: number; entries: CodeLine[] }> {
+  const q = new URLSearchParams({ project, file, line: String(line), context: String(context) })
+  return request(`/fs/read?${q.toString()}`)
+}
+
 // ---- AI 扫描 ----
 
 export async function scanProjectAI(params: ScanRequest): Promise<ScanResult> {

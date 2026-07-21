@@ -166,7 +166,7 @@ export default function QualityPage() {
         <div className="card p-6 flex flex-col items-center justify-center">
           <span className="text-sm text-surface-500 mb-2 dark:text-surface-400">综合质量评分</span>
           <div className="flex items-baseline gap-2">
-            <span className="text-5xl font-bold text-surface-900 dark:text-surface-100">{score}</span>
+            <span className="text-5xl font-bold text-surface-900 dark:text-surface-100">{Number(score).toFixed(1)}</span>
             <span className="text-lg text-surface-400 dark:text-surface-500">/ 100</span>
           </div>
           <div className={clsx(
@@ -229,7 +229,7 @@ export default function QualityPage() {
                   'font-medium',
                   d.score >= 80 ? 'text-green-600 dark:text-green-400' : d.score >= 60 ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400'
                 )}>
-                  {d.score}
+                  {Number(d.score).toFixed(1)}
                 </span>
               </div>
             ))}

@@ -6,13 +6,30 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"quality-inspect/internal/models"
 )
 
+// ProgressEvent 描述扫描过程中的一个进度点
+type ProgressEvent struct {
+	Type           string `json:"type"`           // phase | file | rule | issue | done
+	Phase          string `json:"phase,omitempty"`
+	File           string `json:"file,omitempty"`
+	Current        int    `json:"current"`
+	Total          int    `json:"total"`
+	RuleID         string `json:"ruleId,omitempty"`
+	IssuesFound    int    `json:"issuesFound,omitempty"`
+	RulesApplied   int    `json:"rulesApplied,omitempty"`
+	SkippedReason  string `json:"skippedReason,omitempty"`
+	Message        string `json:"message,omitempty"`
+	Timestamp      int64  `json:"timestamp"`
+}
+
 // Engine is the core checking engine
 type Engine struct {
-	rules []models.CheckRule
+	rules      []models.CheckRule
+	OnProgress func(ProgressEvent) // optional callback for streaming progress
 }
 
 // NewEngine creates a new checking engine with the given rules
@@ -25,6 +42,18 @@ func NewEngine(rules []models.CheckRule) *Engine {
 // GetRules returns the engine's rules
 func (e *Engine) GetRules() []models.CheckRule {
 	return e.rules
+}
+
+// emitProgress invokes the progress callback if set (non-blocking)
+func (e *Engine) emitProgress(ev ProgressEvent) {
+	if e.OnProgress == nil {
+		return
+	}
+	if ev.Timestamp == 0 {
+		ev.Timestamp = time.Now().UnixMilli()
+	}
+	defer func() { _ = recover() }()
+	e.OnProgress(ev)
 }
 
 // CheckFileResult holds the result of checking a single file
@@ -189,20 +218,33 @@ func (e *Engine) RunChecks(basePath string, files []string, rules []models.Check
 	fileReports := make([]models.FileReport, 0, len(files))
 
 	issueOffset := 0
+	total := len(files)
 
-	for _, file := range files {
+	e.emitProgress(ProgressEvent{Type: "phase", Phase: "regex", Message: fmt.Sprintf("开始正则扫描 %d 个文件", total), Current: 0, Total: total})
+
+	for idx, file := range files {
 		result := e.CheckFile(basePath, file, rules, issueOffset)
 		allIssues = append(allIssues, result.Issues...)
 		issueOffset += len(result.Issues)
 
 		fileReports = append(fileReports, result.FileReport)
 
+		e.emitProgress(ProgressEvent{
+			Type:        "file",
+			File:        file,
+			Current:     idx + 1,
+			Total:       total,
+			IssuesFound: result.FileReport.IssuesFound,
+		})
+
 		// Global cap to prevent runaway scans
 		if len(allIssues) >= MaxTotalIssues {
+			e.emitProgress(ProgressEvent{Type: "done", Phase: "regex", Message: "达到全局问题上限 10000，停止扫描", Current: total, Total: total})
 			break
 		}
 	}
 
+	e.emitProgress(ProgressEvent{Type: "done", Phase: "regex", Message: fmt.Sprintf("正则扫描完成，发现 %d 个问题", len(allIssues)), Current: total, Total: total})
 	return allIssues, fileReports
 }
 
