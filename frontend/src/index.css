@@ -1,0 +1,344 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================
+   QI Code Inspector — Design System
+   Light + Dark Mode
+   ============================================ */
+
+@layer base {
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html {
+    @apply antialiased;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    @apply bg-surface-50 text-surface-800;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  .dark body {
+    @apply bg-surface-950 text-surface-100;
+  }
+
+  /* 主题切换过渡 —— 只对关键属性启用，避免性能问题 */
+  .theme-transition,
+  .theme-transition *,
+  .theme-transition *::before,
+  .theme-transition *::after {
+    transition:
+      background-color 0.25s ease,
+      border-color 0.25s ease,
+      color 0.15s ease,
+      fill 0.15s ease,
+      stroke 0.15s ease,
+      box-shadow 0.25s ease !important;
+  }
+
+  ::selection { @apply bg-brand-100 text-brand-900; }
+  .dark ::selection { @apply bg-brand-800 text-brand-200; }
+
+  /* 细滚动条 */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { @apply bg-surface-300 rounded-full; }
+  ::-webkit-scrollbar-thumb:hover { @apply bg-surface-400; }
+  .dark ::-webkit-scrollbar-thumb { @apply bg-surface-700; }
+  .dark ::-webkit-scrollbar-thumb:hover { @apply bg-surface-600; }
+
+  /* 焦点可见性 */
+  :focus-visible {
+    @apply outline-none ring-2 ring-brand-400 ring-offset-2 ring-offset-white;
+  }
+  .dark :focus-visible {
+    @apply ring-offset-surface-950;
+  }
+}
+
+@layer components {
+  /* === Buttons === */
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg
+           text-sm font-medium transition-all duration-150
+           focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400
+           focus-visible:ring-offset-2 focus-visible:ring-offset-white
+           disabled:opacity-40 disabled:cursor-not-allowed
+           active:scale-[0.98];
+  }
+  .dark .btn {
+    @apply focus-visible:ring-offset-surface-950;
+  }
+
+  .btn-primary {
+    @apply btn bg-brand-600 text-white
+           hover:bg-brand-700 hover:shadow-md
+           active:bg-brand-800;
+  }
+  .dark .btn-primary {
+    @apply hover:shadow-glow-brand;
+  }
+
+  .btn-secondary {
+    @apply btn bg-white text-surface-700
+           border border-surface-200
+           hover:bg-surface-50 hover:border-surface-300 hover:text-surface-900;
+  }
+  .dark .btn-secondary {
+    @apply bg-surface-800 text-surface-200 border-surface-700
+           hover:bg-surface-700 hover:border-surface-600 hover:text-surface-100;
+  }
+
+  .btn-danger {
+    @apply btn bg-danger-600 text-white hover:bg-danger-700;
+  }
+
+  .btn-ghost {
+    @apply btn text-surface-500 hover:bg-surface-100 hover:text-surface-800;
+  }
+  .dark .btn-ghost {
+    @apply text-surface-400 hover:bg-surface-800 hover:text-surface-200;
+  }
+
+  .btn-outline-brand {
+    @apply btn border border-brand-300 text-brand-700 bg-transparent
+           hover:bg-brand-50 hover:border-brand-400;
+  }
+  .dark .btn-outline-brand {
+    @apply border-brand-700 text-brand-400
+           hover:bg-brand-900/30 hover:border-brand-600;
+  }
+
+  .btn-sm { @apply px-3 py-1.5 text-xs rounded-md; }
+  .btn-lg { @apply px-6 py-3 text-base; }
+
+  /* === Cards === */
+  .card {
+    @apply bg-white rounded-xl border border-surface-200 shadow-card;
+  }
+  .dark .card {
+    @apply bg-surface-900 border-surface-800 shadow-card-dark;
+  }
+
+  .card-interactive {
+    @apply card hover:shadow-card-hover hover:border-surface-300 hover:-translate-y-0.5
+           transition-all duration-200 cursor-pointer;
+  }
+  .dark .card-interactive {
+    @apply hover:border-surface-700;
+  }
+
+  .card-flat {
+    @apply bg-surface-50 rounded-xl border border-surface-200;
+  }
+  .dark .card-flat {
+    @apply bg-surface-900 border-surface-800;
+  }
+
+  /* 玻璃拟态卡片 */
+  .card-glass {
+    @apply bg-white/70 backdrop-blur-md rounded-xl border border-white/50 shadow-card;
+  }
+  .dark .card-glass {
+    @apply bg-surface-900/70 border-surface-800/50;
+  }
+
+  /* === Inputs === */
+  .input {
+    @apply w-full px-3.5 py-2.5 rounded-lg
+           bg-white border border-surface-200
+           text-sm text-surface-800 placeholder:text-surface-400
+           transition-all duration-150
+           focus:outline-none focus:border-brand-400
+           focus:ring-4 focus:ring-brand-50
+           disabled:bg-surface-50 disabled:text-surface-400;
+  }
+  .dark .input {
+    @apply bg-surface-900 border-surface-800 text-surface-200
+           placeholder:text-surface-500
+           focus:border-brand-500 focus:ring-brand-900/40
+           disabled:bg-surface-800 disabled:text-surface-500;
+  }
+
+  /* === Badges === */
+  .badge {
+    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full
+           text-[11px] font-semibold leading-none tracking-wide uppercase;
+  }
+  .badge-error   { @apply badge bg-red-50 text-red-700; }
+  .dark .badge-error   { @apply bg-red-900/30 text-red-400; }
+  .badge-warning { @apply badge bg-amber-50 text-amber-700; }
+  .dark .badge-warning { @apply bg-amber-900/30 text-amber-400; }
+  .badge-info    { @apply badge bg-blue-50 text-blue-700; }
+  .dark .badge-info    { @apply bg-blue-900/30 text-blue-400; }
+  .badge-hint    { @apply badge bg-surface-100 text-surface-500; }
+  .dark .badge-hint    { @apply bg-surface-800 text-surface-400; }
+  .badge-success { @apply badge bg-accent-50 text-accent-700; }
+  .dark .badge-success { @apply bg-accent-900/30 text-accent-400; }
+  .badge-brand   { @apply badge bg-brand-50 text-brand-700; }
+  .dark .badge-brand   { @apply bg-brand-900/30 text-brand-400; }
+
+  /* === Tabs === */
+  .tab {
+    @apply px-3 py-2 text-sm font-medium rounded-md transition-colors
+           text-surface-500 hover:text-surface-800 hover:bg-surface-100;
+  }
+  .dark .tab {
+    @apply text-surface-400 hover:text-surface-200 hover:bg-surface-800;
+  }
+  .tab-active { @apply bg-brand-50 text-brand-700; }
+  .dark .tab-active { @apply bg-brand-900/30 text-brand-400; }
+
+  /* 分段控制器样式（用于主题切换三态） */
+  .segment {
+    @apply inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-surface-100;
+  }
+  .dark .segment {
+    @apply bg-surface-800;
+  }
+  .segment-item {
+    @apply px-2.5 py-1 rounded-md text-xs font-medium transition-all duration-150
+           text-surface-500 hover:text-surface-800 cursor-pointer select-none;
+  }
+  .dark .segment-item {
+    @apply text-surface-400 hover:text-surface-200;
+  }
+  .segment-item-active {
+    @apply bg-white text-surface-900 shadow-xs;
+  }
+  .dark .segment-item-active {
+    @apply bg-surface-700 text-surface-100;
+  }
+
+  /* === Dividers === */
+  .divider {
+    @apply flex items-center gap-3;
+  }
+  .divider::before, .divider::after {
+    content: '';
+    @apply flex-1 border-t border-surface-200;
+  }
+  .dark .divider::before,
+  .dark .divider::after { @apply border-surface-800; }
+
+  /* === Empty State === */
+  .empty-state {
+    @apply flex flex-col items-center justify-center py-16 px-6 text-center;
+  }
+  .empty-state-icon {
+    @apply w-16 h-16 rounded-2xl flex items-center justify-center mb-4
+           bg-surface-100 text-surface-400;
+  }
+  .dark .empty-state-icon {
+    @apply bg-surface-800 text-surface-500;
+  }
+  .empty-state-title {
+    @apply text-base font-semibold text-surface-700 mb-1;
+  }
+  .dark .empty-state-title {
+    @apply text-surface-300;
+  }
+  .empty-state-desc {
+    @apply text-sm text-surface-500 max-w-sm;
+  }
+  .dark .empty-state-desc {
+    @apply text-surface-400;
+  }
+
+  /* === Skeleton === */
+  .skeleton {
+    @apply rounded-md bg-surface-200 relative overflow-hidden;
+  }
+  .dark .skeleton {
+    @apply bg-surface-800;
+  }
+  .skeleton::after {
+    content: '';
+    @apply absolute inset-0 -translate-x-full;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.6), transparent);
+    animation: shimmer 1.8s linear infinite;
+  }
+  .dark .skeleton::after {
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.05), transparent);
+  }
+
+  /* === Page Header === */
+  .page-header {
+    @apply flex items-start justify-between gap-4 mb-6;
+  }
+  .page-header-title {
+    @apply text-xl font-bold text-surface-900 tracking-tight;
+  }
+  .dark .page-header-title {
+    @apply text-surface-100;
+  }
+  .page-header-desc {
+    @apply text-sm text-surface-500 mt-1;
+  }
+  .dark .page-header-desc {
+    @apply text-surface-400;
+  }
+
+  /* === Stat Card === */
+  .stat-card {
+    @apply card p-5 flex flex-col gap-1;
+  }
+  .stat-card-label {
+    @apply text-xs font-medium text-surface-500 uppercase tracking-wider;
+  }
+  .dark .stat-card-label {
+    @apply text-surface-400;
+  }
+  .stat-card-value {
+    @apply text-2xl font-bold text-surface-900 tabular-nums;
+  }
+  .dark .stat-card-value {
+    @apply text-surface-100;
+  }
+  .stat-card-sub {
+    @apply text-xs text-surface-500;
+  }
+  .dark .stat-card-sub {
+    @apply text-surface-400;
+  }
+
+  /* === Section Title === */
+  .section-title {
+    @apply text-sm font-semibold text-surface-700 mb-3;
+  }
+  .dark .section-title {
+    @apply text-surface-300;
+  }
+}
+
+@layer utilities {
+  .text-balance { text-wrap: balance; }
+  .no-drag { -webkit-app-region: no-drag; }
+  .tabular-nums { font-variant-numeric: tabular-nums; }
+
+  /* 渐变文字 */
+  .text-gradient-brand {
+    @apply bg-clip-text text-transparent;
+    background-image: linear-gradient(135deg, theme('colors.brand.500'), theme('colors.brand.700'));
+  }
+  .dark .text-gradient-brand {
+    background-image: linear-gradient(135deg, theme('colors.brand.400'), theme('colors.brand.200'));
+  }
+
+  /* 页面进入动画 */
+  .page-enter {
+    animation: fadeInUp 0.35s ease-out both;
+  }
+
+  /* 网格背景 */
+  .bg-grid {
+    background-image: theme('backgroundImage.grid-light');
+    background-size: 24px 24px;
+  }
+  .dark .bg-grid {
+    background-image: theme('backgroundImage.grid-dark');
+  }
+}

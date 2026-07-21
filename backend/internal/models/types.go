@@ -1,0 +1,273 @@
+package models
+
+import "time"
+
+// Severity 严重级别
+type Severity string
+
+const (
+	SeverityError   Severity = "error"
+	SeverityWarning Severity = "warning"
+	SeverityInfo    Severity = "info"
+	SeverityHint    Severity = "hint"
+)
+
+// RuleCategory 规则分类
+type RuleCategory string
+
+const (
+	CategoryHtmlSemantic   RuleCategory = "html-semantic"
+	CategoryHtmlA11y       RuleCategory = "html-a11y"
+	CategoryHtmlSeo        RuleCategory = "html-seo"
+	CategoryCssStyle       RuleCategory = "css-style"
+	CategoryCssPerformance RuleCategory = "css-performance"
+	CategoryCssResponsive  RuleCategory = "css-responsive"
+	CategoryJsTs           RuleCategory = "js-ts"
+	CategoryReact          RuleCategory = "react"
+	CategoryVue            RuleCategory = "vue"
+	CategoryEngineering    RuleCategory = "engineering"
+	CategorySecurity       RuleCategory = "security"
+	CategoryQuality        RuleCategory = "quality"
+)
+
+// QualityGrade 质量等级
+type QualityGrade string
+
+const (
+	GradeS QualityGrade = "S"
+	GradeA QualityGrade = "A"
+	GradeB QualityGrade = "B"
+	GradeC QualityGrade = "C"
+	GradeD QualityGrade = "D"
+)
+
+// Priority 改进优先级
+type Priority string
+
+const (
+	PriorityImmediate    Priority = "immediate"
+	PriorityThisWeek     Priority = "this-week"
+	PriorityThisIteration Priority = "this-iteration"
+)
+
+// Effort 改进工作量
+type Effort string
+
+const (
+	EffortLow    Effort = "low"
+	EffortMedium Effort = "medium"
+	EffortHigh   Effort = "high"
+)
+
+// Impact 改进影响力
+type Impact string
+
+const (
+	ImpactLow    Impact = "low"
+	ImpactMedium Impact = "medium"
+	ImpactHigh   Impact = "high"
+)
+
+// Framework 框架类型
+type Framework string
+
+const (
+	FrameworkReact       Framework = "react"
+	FrameworkVue         Framework = "vue"
+	FrameworkAngular     Framework = "angular"
+	FrameworkSvelte      Framework = "svelte"
+	FrameworkMiniprogram Framework = "miniprogram"
+	FrameworkUnknown     Framework = "unknown"
+)
+
+// RuleSource 规则来源
+type RuleSource string
+
+const (
+	SourceBuiltin  RuleSource = "builtin"
+	SourceCustomMd RuleSource = "custom-md"
+)
+
+// ---- 检查规则 ----
+
+// CheckRule 检查规则
+type CheckRule struct {
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Category    RuleCategory `json:"category"`
+	Severity    Severity     `json:"severity"`
+	Description string       `json:"description"`
+	Files       []string     `json:"files"`
+	Pattern     string       `json:"pattern"`
+	Message     string       `json:"message"`
+	Suggestion  string       `json:"suggestion,omitempty"`
+	BadExample  string       `json:"badExample,omitempty"`
+	GoodExample string       `json:"goodExample,omitempty"`
+	Enabled     bool         `json:"enabled"`
+	Source      RuleSource   `json:"source"`
+	SourceDoc   string       `json:"sourceDoc,omitempty"`
+}
+
+// ---- 扫描结果 ----
+
+// ScanIssue 扫描问题
+type ScanIssue struct {
+	ID         string       `json:"id"`
+	RuleID     string       `json:"ruleId"`
+	RuleName   string       `json:"ruleName"`
+	Category   RuleCategory `json:"category"`
+	Severity   Severity     `json:"severity"`
+	File       string       `json:"file"`
+	Line       int          `json:"line"`
+	Column     int          `json:"column"`
+	Message    string       `json:"message"`
+	Snippet    string       `json:"snippet"`
+	Suggestion string       `json:"suggestion,omitempty"`
+}
+
+// ---- 项目信息 ----
+
+// ProjectInfo 项目信息
+type ProjectInfo struct {
+	Name         string    `json:"name"`
+	Path         string    `json:"path"`
+	Framework    Framework `json:"framework"`
+	Languages    []string  `json:"languages"`
+	BuildTool    string    `json:"buildTool"`
+	TotalFiles   int       `json:"totalFiles"`
+	ScannedFiles int       `json:"scannedFiles"`
+}
+
+// ---- 扫描结果 ----
+
+// ScanResult 扫描结果
+type ScanResult struct {
+	ID          string       `json:"id"`
+	ProjectPath string       `json:"projectPath"`
+	Timestamp   string       `json:"timestamp"`
+	Duration    int64        `json:"duration"`
+	TotalFiles  int          `json:"totalFiles"`
+	ScannedFiles int         `json:"scannedFiles"`
+	Issues      []ScanIssue  `json:"issues"`
+	Summary     IssueSummary `json:"summary"`
+}
+
+// IssueSummary 问题汇总
+type IssueSummary struct {
+	Total      int                `json:"total"`
+	BySeverity map[Severity]int   `json:"bySeverity"`
+	ByCategory map[string]int     `json:"byCategory"`
+}
+
+// ---- 质量分析 ----
+
+// QualityDimension 质量维度
+type QualityDimension struct {
+	Name    string  `json:"name"`
+	Score   float64 `json:"score"`
+	Weight  float64 `json:"weight"`
+	Details string  `json:"details"`
+}
+
+// QualityReport 质量报告
+type QualityReport struct {
+	OverallScore  float64            `json:"overallScore"`
+	Grade         QualityGrade       `json:"grade"`
+	Dimensions    []QualityDimension `json:"dimensions"`
+	TechDebtHours float64            `json:"techDebtHours"`
+	PreviousScore float64            `json:"previousScore,omitempty"`
+	ScoreChange   float64            `json:"scoreChange,omitempty"`
+}
+
+// ---- 检查方案 ----
+
+// CheckProfile 检查方案
+type CheckProfile struct {
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Description    string         `json:"description"`
+	RuleIDs        []string       `json:"ruleIds"`
+	CategoryFilter []RuleCategory `json:"categoryFilter"`
+	SeverityFilter []Severity     `json:"severityFilter"`
+	CreatedAt      string         `json:"createdAt"`
+}
+
+// ---- MD 规则文档 ----
+
+// RuleDocument MD 规则文档
+type RuleDocument struct {
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	Content  string      `json:"content"`
+	Rules    []CheckRule `json:"rules"`
+	ParsedAt string      `json:"parsedAt"`
+	Version  int         `json:"version"`
+}
+
+// ---- 改进建议 ----
+
+// ImprovementItem 改进项
+type ImprovementItem struct {
+	ID            string   `json:"id"`
+	Priority      Priority `json:"priority"`
+	Title         string   `json:"title"`
+	Description   string   `json:"description"`
+	Effort        Effort   `json:"effort"`
+	Impact        Impact   `json:"impact"`
+	AffectedFiles int      `json:"affectedFiles"`
+	QuickWin      bool     `json:"quickWin"`
+}
+
+// ---- API 请求/响应 ----
+
+// ScanRequest 扫描请求
+type ScanRequest struct {
+	ProjectPath string   `json:"projectPath"`
+	FileFilter  []string `json:"fileFilter,omitempty"`
+	RuleIDs     []string `json:"ruleIds,omitempty"`
+	ProfileID   string   `json:"profileId,omitempty"`
+}
+
+// ParseMdRulesRequest MD 规则解析请求
+type ParseMdRulesRequest struct {
+	Content string `json:"content"`
+	Name    string `json:"name"`
+}
+
+// ParseMdRulesResponse MD 规则解析响应
+type ParseMdRulesResponse struct {
+	Success bool        `json:"success"`
+	Rules   []CheckRule `json:"rules"`
+	Errors  []string    `json:"errors"`
+}
+
+// ---- 历史记录 ----
+
+// ScanHistory 扫描历史
+type ScanHistory struct {
+	ID           string       `json:"id"`
+	ProjectPath  string       `json:"projectPath"`
+	Timestamp    string       `json:"timestamp"`
+	Duration     int64        `json:"duration"`
+	TotalIssues  int          `json:"totalIssues"`
+	OverallScore float64      `json:"overallScore"`
+	Grade        QualityGrade `json:"grade"`
+}
+
+// ---- 报告导出 ----
+
+// ExportRequest 导出请求
+type ExportRequest struct {
+	ScanID string `json:"scanId"`
+	Format string `json:"format"`
+}
+
+// ExportResponse 导出响应
+type ExportResponse struct {
+	URL string `json:"url"`
+}
+
+// helper function to get current timestamp string
+func NowTimestamp() string {
+	return time.Now().Format(time.RFC3339)
+}

@@ -1,0 +1,141 @@
+// API 服务层 — 与 Go 后端通信
+import type {
+  ScanRequest, ScanResult, CheckRule, QualityReport,
+  ParseMdRulesRequest, ParseMdRulesResponse, ProjectInfo,
+  ScanHistory, ImprovementItem, CheckProfile,
+} from '../types'
+
+const BASE_URL = '/api'
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(`API ${res.status}: ${text}`)
+  }
+  return res.json()
+}
+
+// ---- 扫描 ----
+
+export async function scanProject(params: ScanRequest): Promise<ScanResult> {
+  return request('/scan', { method: 'POST', body: JSON.stringify(params) })
+}
+
+// ---- 项目 ----
+
+export async function detectProject(path: string): Promise<ProjectInfo> {
+  return request(`/project/detect?path=${encodeURIComponent(path)}`)
+}
+
+// ---- 规则 ----
+
+export async function getBuiltinRules(): Promise<CheckRule[]> {
+  return request('/rules/builtin')
+}
+
+export async function parseMdRules(params: ParseMdRulesRequest): Promise<ParseMdRulesResponse> {
+  return request('/rules/parse-md', { method: 'POST', body: JSON.stringify(params) })
+}
+
+export async function updateRule(rule: Partial<CheckRule> & { id: string }): Promise<void> {
+  return request('/rules/update', { method: 'PUT', body: JSON.stringify(rule) })
+}
+
+// ---- 质量分析 ----
+
+export async function getQualityReport(scanId: string): Promise<QualityReport> {
+  return request(`/quality/report?scanId=${scanId}`)
+}
+
+// ---- 改进建议 ----
+
+export async function getImprovements(scanId: string): Promise<ImprovementItem[]> {
+  return request(`/quality/improvements?scanId=${scanId}`)
+}
+
+// ---- 历史 ----
+
+export async function getScanHistory(projectPath: string): Promise<ScanHistory[]> {
+  return request(`/history?projectPath=${encodeURIComponent(projectPath)}`)
+}
+
+// ---- 报告导出 ----
+
+export async function exportReport(scanId: string, format: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(`${BASE_URL}/report/export?scanId=${encodeURIComponent(scanId)}&format=${format}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(`导出失败: ${text}`)
+  }
+  const blob = await res.blob()
+  // 从 Content-Disposition header 获取文件名
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const match = disposition.match(/filename="?(.+?)"?$/)
+  const filename = match ? match[1] : `qcheck-report.${format}`
+  return { blob, filename }
+}
+
+// ---- 检查方案 ----
+
+export async function getCheckProfiles(): Promise<CheckProfile[]> {
+  return request('/profiles')
+}
+
+export async function saveCheckProfile(profile: CheckProfile): Promise<void> {
+  return request('/profiles', { method: 'POST', body: JSON.stringify(profile) })
+}
+
+export async function deleteCheckProfile(id: string): Promise<void> {
+  return request(`/profiles/${id}`, { method: 'DELETE' })
+}
+
+// ---- 文件系统浏览（后端代理，替代浏览器原生选择器） ----
+
+export interface FsEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size?: number
+  modTime?: string
+}
+
+export interface FsListResponse {
+  path: string
+  parent: string
+  entries: FsEntry[]
+}
+
+export async function listDirectory(path: string): Promise<FsListResponse> {
+  return request(`/fs/list?path=${encodeURIComponent(path)}`)
+}
+
+export async function getCwd(): Promise<string> {
+  const r = await request<{ cwd: string }>('/fs/cwd')
+  return r.cwd
+}
+
+export async function getFsRoots(): Promise<FsEntry[]> {
+  const r = await request<{ roots: FsEntry[] }>('/fs/roots')
+  return r.roots
+}
+
+export async function getCommonPaths(): Promise<FsEntry[]> {
+  const r = await request<{ common: FsEntry[] }>('/fs/common')
+  return r.common
+}
+
+export async function locateDirectory(name: string): Promise<string | null> {
+  try {
+    const r = await request<{ path: string }>(`/fs/locate?name=${encodeURIComponent(name)}`)
+    return r.path
+  } catch {
+    return null
+  }
+}

@@ -1,0 +1,637 @@
+import { useEffect, useState, useRef } from 'react'
+import { useStore } from '../../store'
+import * as api from '../../services/api'
+import {
+  ShieldCheck, FileText, Layers, Search, ChevronDown, ChevronRight,
+  Upload, Trash2, Plus, X, Check, Loader2, FileCode, Calendar,
+} from 'lucide-react'
+import clsx from 'clsx'
+import {
+  RULE_CATEGORY_LABELS,
+  type CheckRule, type RuleCategory, type Severity,
+  type CheckProfile, type RuleDocument,
+} from '../../types'
+
+type TabId = 'builtin' | 'custom-md' | 'profiles'
+
+const SEVERITY_BADGE: Record<Severity, string> = {
+  error: 'badge-error',
+  warning: 'badge-warning',
+  info: 'badge-info',
+  hint: 'badge-hint',
+}
+
+const SEVERITY_LABELS: Record<Severity, string> = {
+  error: 'Error',
+  warning: 'Warning',
+  info: 'Info',
+  hint: 'Hint',
+}
+
+const ALL_CATEGORIES = Object.keys(RULE_CATEGORY_LABELS) as RuleCategory[]
+const ALL_SEVERITIES: Severity[] = ['error', 'warning', 'info', 'hint']
+
+export default function RulesPage() {
+  const [activeTab, setActiveTab] = useState<TabId>('builtin')
+  const [search, setSearch] = useState('')
+
+  const builtinRules = useStore(s => s.builtinRules)
+  const customRules = useStore(s => s.customRules)
+  const ruleDocuments = useStore(s => s.ruleDocuments)
+  const toggleRule = useStore(s => s.toggleRule)
+  const addMdRules = useStore(s => s.addMdRules)
+  const loadBuiltinRules = useStore(s => s.loadBuiltinRules)
+
+  const profiles = useStore(s => s.profiles)
+  const loadProfiles = useStore(s => s.loadProfiles)
+  const saveProfile = useStore(s => s.saveProfile)
+  const deleteProfile = useStore(s => s.deleteProfile)
+
+  useEffect(() => {
+    loadBuiltinRules()
+    loadProfiles()
+  }, [])
+
+  const tabs: { id: TabId; label: string; icon: typeof ShieldCheck; count?: number }[] = [
+    { id: 'builtin', label: '内置规则', icon: ShieldCheck, count: builtinRules.length },
+    { id: 'custom-md', label: 'MD 自定义规则', icon: FileText, count: customRules.length },
+    { id: 'profiles', label: '检查方案', icon: Layers, count: profiles.length },
+  ]
+
+  return (
+    <div className="p-6 space-y-6">
+      <div>
+        <h1 className="text-xl font-bold text-surface-900 dark:text-surface-100">规则管理</h1>
+        <p className="text-sm text-surface-500 mt-1 dark:text-surface-400">管理内置规则、自定义 MD 规则和检查方案</p>
+      </div>
+
+      {/* Search bar */}
+      <div className="relative max-w-md">
+        <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-400 dark:text-surface-500" />
+        <input
+          type="text"
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          placeholder="搜索规则名称或关键词..."
+          className="input pl-10"
+        />
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-1 border-b border-surface-200 dark:border-surface-800">
+        {tabs.map(tab => (
+          <button
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={clsx(
+              'flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px',
+              activeTab === tab.id
+                ? 'border-brand-600 text-brand-600 dark:border-brand-500 dark:text-brand-400'
+                : 'border-transparent text-surface-500 hover:text-surface-700 dark:text-surface-400 dark:hover:text-surface-200'
+            )}
+          >
+            <tab.icon size={16} />
+            {tab.label}
+            {tab.count !== undefined && (
+              <span className={clsx(
+                'px-1.5 py-0.5 rounded-full text-xs',
+                activeTab === tab.id ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-400' : 'bg-surface-100 text-surface-500 dark:bg-surface-800 dark:text-surface-400'
+              )}>
+                {tab.count}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab content */}
+      {activeTab === 'builtin' && (
+        <BuiltinRulesTab
+          rules={builtinRules}
+          search={search}
+          onToggle={toggleRule}
+        />
+      )}
+      {activeTab === 'custom-md' && (
+        <CustomMdTab
+          rules={customRules}
+          documents={ruleDocuments}
+          search={search}
+          onToggle={toggleRule}
+          onAddMdRules={addMdRules}
+        />
+      )}
+      {activeTab === 'profiles' && (
+        <ProfilesTab
+          profiles={profiles}
+          onSave={saveProfile}
+          onDelete={deleteProfile}
+        />
+      )}
+    </div>
+  )
+}
+
+// ============================================================
+// Tab 1: Builtin Rules
+// ============================================================
+
+function BuiltinRulesTab({
+  rules, search, onToggle,
+}: {
+  rules: CheckRule[]
+  search: string
+  onToggle: (id: string) => void
+}) {
+  const [collapsedCats, setCollapsedCats] = useState<Set<string>>(new Set())
+
+  const filtered = rules.filter(r =>
+    !search ||
+    r.name.toLowerCase().includes(search.toLowerCase()) ||
+    r.description.toLowerCase().includes(search.toLowerCase()) ||
+    r.message.toLowerCase().includes(search.toLowerCase())
+  )
+
+  // Group by category
+  const grouped = ALL_CATEGORIES.reduce((acc, cat) => {
+    const catRules = filtered.filter(r => r.category === cat)
+    if (catRules.length > 0) acc[cat] = catRules
+    return acc
+  }, {} as Record<string, CheckRule[]>)
+
+  const toggleCat = (cat: string) => {
+    setCollapsedCats(prev => {
+      const next = new Set(prev)
+      if (next.has(cat)) next.delete(cat)
+      else next.add(cat)
+      return next
+    })
+  }
+
+  const toggleAllInCat = (cat: string, rules: CheckRule[]) => {
+    const allEnabled = rules.every(r => r.enabled)
+    rules.forEach(r => {
+      if (allEnabled === r.enabled) onToggle(r.id)
+    })
+  }
+
+  if (filtered.length === 0) {
+    return (
+      <div className="card p-12 text-center">
+        <ShieldCheck size={32} className="text-surface-300 mx-auto mb-2 dark:text-surface-600" />
+        <p className="text-sm text-surface-400 dark:text-surface-500">
+          {search ? '未找到匹配的规则' : '暂无内置规则，请检查后端服务'}
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-3">
+      {ALL_CATEGORIES.map(cat => {
+        const catRules = grouped[cat]
+        if (!catRules) return null
+        const collapsed = collapsedCats.has(cat)
+        const allEnabled = catRules.every(r => r.enabled)
+        const enabledCount = catRules.filter(r => r.enabled).length
+
+        return (
+          <div key={cat} className="card overflow-hidden">
+            <div className="flex items-center justify-between p-4 hover:bg-surface-50 transition-colors dark:hover:bg-surface-800">
+              <button
+                onClick={() => toggleCat(cat)}
+                className="flex items-center gap-2 flex-1 text-left"
+              >
+                {collapsed ? <ChevronRight size={18} className="text-surface-400 dark:text-surface-500" /> : <ChevronDown size={18} className="text-surface-400 dark:text-surface-500" />}
+                <span className="text-sm font-semibold text-surface-900 dark:text-surface-100">
+                  {RULE_CATEGORY_LABELS[cat as RuleCategory]}
+                </span>
+                <span className="text-xs text-surface-400 dark:text-surface-500">
+                  {enabledCount}/{catRules.length}
+                </span>
+              </button>
+              <button
+                onClick={() => toggleAllInCat(cat, catRules)}
+                className="btn btn-sm btn-ghost"
+              >
+                {allEnabled ? '全部禁用' : '全部启用'}
+              </button>
+            </div>
+            {!collapsed && (
+              <div className="divide-y divide-surface-50 dark:divide-surface-800">
+                {catRules.map(rule => (
+                  <RuleRow key={rule.id} rule={rule} onToggle={onToggle} />
+                ))}
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+// ============================================================
+// Tab 2: Custom MD Rules
+// ============================================================
+
+function CustomMdTab({
+  rules, documents, search, onToggle, onAddMdRules,
+}: {
+  rules: CheckRule[]
+  documents: RuleDocument[]
+  search: string
+  onToggle: (id: string) => void
+  onAddMdRules: (rules: CheckRule[], doc: RuleDocument) => void
+}) {
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState('')
+
+  const filtered = rules.filter(r =>
+    !search ||
+    r.name.toLowerCase().includes(search.toLowerCase()) ||
+    r.description.toLowerCase().includes(search.toLowerCase())
+  )
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploading(true)
+    setError('')
+    try {
+      const content = await file.text()
+      const resp = await api.parseMdRules({ content, name: file.name })
+      if (resp.success && resp.rules.length > 0) {
+        const doc: RuleDocument = {
+          id: `doc-${Date.now()}`,
+          name: file.name,
+          content,
+          rules: resp.rules,
+          parsedAt: new Date().toISOString(),
+          version: 1,
+        }
+        onAddMdRules(resp.rules, doc)
+      } else {
+        setError(resp.errors.join('; ') || '未能解析出任何规则')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上传解析失败')
+    } finally {
+      setUploading(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Upload area */}
+      <div className="card p-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-100">上传 MD 规则文档</h3>
+            <p className="text-xs text-surface-400 mt-1 dark:text-surface-500">
+              支持 Markdown 格式的规则文档，系统将自动解析为可执行的检测规则
+            </p>
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".md"
+            onChange={handleFileUpload}
+            className="hidden"
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+            className="btn btn-primary"
+          >
+            {uploading ? (
+              <><Loader2 size={16} className="animate-spin" /> 解析中...</>
+            ) : (
+              <><Upload size={16} /> 上传规则文档</>
+            )}
+          </button>
+        </div>
+        {error && (
+          <div className="mt-3 text-sm text-red-600">{error}</div>
+        )}
+      </div>
+
+      {/* Uploaded documents */}
+      {documents.length > 0 && (
+        <div className="card p-6">
+          <h3 className="text-sm font-semibold text-surface-700 mb-3 dark:text-surface-300">已上传文档</h3>
+          <div className="space-y-2">
+            {documents.map(doc => (
+              <div key={doc.id} className="flex items-center justify-between p-3 rounded-lg bg-surface-50 dark:bg-surface-800">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-blue-50 flex items-center justify-center dark:bg-blue-900/30">
+                    <FileCode size={18} className="text-blue-600 dark:text-blue-400" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-medium text-surface-900 dark:text-surface-100">{doc.name}</div>
+                    <div className="text-xs text-surface-400 flex items-center gap-2 dark:text-surface-500">
+                      <Calendar size={12} />
+                      {new Date(doc.parsedAt).toLocaleDateString('zh-CN')}
+                      <span>·</span>
+                      {doc.rules.length} 条规则
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    // Remove from localStorage
+                    const stored = localStorage.getItem('qcheck-rule-docs')
+                    if (stored) {
+                      const docs: RuleDocument[] = JSON.parse(stored)
+                      const filtered = docs.filter(d => d.id !== doc.id)
+                      localStorage.setItem('qcheck-rule-docs', JSON.stringify(filtered))
+                      window.location.reload()
+                    }
+                  }}
+                  className="btn btn-sm btn-ghost text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/30"
+                >
+                  <Trash2 size={14} />
+                  删除
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Custom rules list */}
+      <div className="card p-6">
+        <h3 className="text-sm font-semibold text-surface-700 mb-3 dark:text-surface-300">
+          自定义规则 ({filtered.length})
+        </h3>
+        {filtered.length === 0 ? (
+          <div className="py-8 text-center">
+            <FileText size={32} className="text-surface-300 mx-auto mb-2 dark:text-surface-600" />
+            <p className="text-sm text-surface-400 dark:text-surface-500">
+              {search ? '未找到匹配的规则' : '上传 MD 文档后将在此显示解析出的规则'}
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-surface-50 dark:divide-surface-800">
+            {filtered.map(rule => (
+              <RuleRow key={rule.id} rule={rule} onToggle={onToggle} showSource />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ============================================================
+// Tab 3: Check Profiles
+// ============================================================
+
+function ProfilesTab({
+  profiles, onSave, onDelete,
+}: {
+  profiles: CheckProfile[]
+  onSave: (p: CheckProfile) => Promise<void>
+  onDelete: (id: string) => Promise<void>
+}) {
+  const [showForm, setShowForm] = useState(false)
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [selectedCats, setSelectedCats] = useState<Set<RuleCategory>>(new Set())
+  const [selectedSevs, setSelectedSevs] = useState<Set<Severity>>(new Set())
+  const [saving, setSaving] = useState(false)
+
+  const handleSave = async () => {
+    if (!name.trim()) return
+    setSaving(true)
+    const profile: CheckProfile = {
+      id: `profile-${Date.now()}`,
+      name: name.trim(),
+      description: description.trim(),
+      ruleIds: [],
+      categoryFilter: Array.from(selectedCats),
+      severityFilter: Array.from(selectedSevs),
+      createdAt: new Date().toISOString(),
+    }
+    await onSave(profile)
+    setSaving(false)
+    setShowForm(false)
+    setName('')
+    setDescription('')
+    setSelectedCats(new Set())
+    setSelectedSevs(new Set())
+  }
+
+  const toggleCat = (cat: RuleCategory) => {
+    setSelectedCats(prev => {
+      const next = new Set(prev)
+      if (next.has(cat)) next.delete(cat)
+      else next.add(cat)
+      return next
+    })
+  }
+
+  const toggleSev = (sev: Severity) => {
+    setSelectedSevs(prev => {
+      const next = new Set(prev)
+      if (next.has(sev)) next.delete(sev)
+      else next.add(sev)
+      return next
+    })
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">检查方案列表</h3>
+        <button
+          onClick={() => setShowForm(!showForm)}
+          className="btn btn-primary btn-sm"
+        >
+          {showForm ? <X size={14} /> : <Plus size={14} />}
+          {showForm ? '取消' : '新建方案'}
+        </button>
+      </div>
+
+      {/* Inline form */}
+      {showForm && (
+        <div className="card p-6 space-y-4">
+          <div>
+            <label className="text-sm font-medium text-surface-700 mb-1 block dark:text-surface-300">方案名称</label>
+            <input
+              type="text"
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="例如：上线前全量检查"
+              className="input"
+            />
+          </div>
+          <div>
+            <label className="text-sm font-medium text-surface-700 mb-1 block dark:text-surface-300">方案描述</label>
+            <input
+              type="text"
+              value={description}
+              onChange={e => setDescription(e.target.value)}
+              placeholder="简要描述方案用途"
+              className="input"
+            />
+          </div>
+          <div>
+            <label className="text-sm font-medium text-surface-700 mb-2 block dark:text-surface-300">检查类别</label>
+            <div className="flex flex-wrap gap-2">
+              {ALL_CATEGORIES.map(cat => (
+                <button
+                  key={cat}
+                  onClick={() => toggleCat(cat)}
+                  className={clsx(
+                    'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                    selectedCats.has(cat)
+                      ? 'bg-brand-600 text-white border-brand-600'
+                      : 'bg-white text-surface-600 border-surface-200 hover:border-brand-300 dark:bg-surface-800 dark:text-surface-400 dark:border-surface-800 dark:hover:border-brand-400'
+                  )}
+                >
+                  {RULE_CATEGORY_LABELS[cat]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="text-sm font-medium text-surface-700 mb-2 block dark:text-surface-300">严重级别</label>
+            <div className="flex gap-2">
+              {ALL_SEVERITIES.map(sev => (
+                <button
+                  key={sev}
+                  onClick={() => toggleSev(sev)}
+                  className={clsx(
+                    'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                    selectedSevs.has(sev)
+                      ? 'bg-brand-600 text-white border-brand-600'
+                      : 'bg-white text-surface-600 border-surface-200 hover:border-brand-300 dark:bg-surface-800 dark:text-surface-400 dark:border-surface-800 dark:hover:border-brand-400'
+                  )}
+                >
+                  {SEVERITY_LABELS[sev]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={handleSave}
+              disabled={saving || !name.trim()}
+              className="btn btn-primary"
+            >
+              {saving ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} />}
+              保存方案
+            </button>
+            <button onClick={() => setShowForm(false)} className="btn btn-secondary">
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Profile list */}
+      {profiles.length === 0 && !showForm ? (
+        <div className="card p-12 text-center">
+          <Layers size={32} className="text-surface-300 mx-auto mb-2 dark:text-surface-600" />
+          <p className="text-sm text-surface-400 mb-4 dark:text-surface-500">暂无检查方案</p>
+          <button onClick={() => setShowForm(true)} className="btn btn-sm btn-primary">
+            <Plus size={14} />
+            创建第一个方案
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {profiles.map(p => (
+            <div key={p.id} className="card p-5">
+              <div className="flex items-start justify-between mb-3">
+                <div>
+                  <h4 className="text-sm font-semibold text-surface-900 dark:text-surface-100">{p.name}</h4>
+                  <p className="text-xs text-surface-400 mt-0.5 dark:text-surface-500">{p.description || '无描述'}</p>
+                </div>
+                <button
+                  onClick={() => onDelete(p.id)}
+                  className="text-surface-300 hover:text-red-500 transition-colors p-1 dark:text-surface-500 dark:hover:text-red-400"
+                >
+                  <Trash2 size={16} />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1 mb-3">
+                {p.categoryFilter.map(cat => (
+                  <span key={cat} className="badge badge-info">
+                    {RULE_CATEGORY_LABELS[cat]}
+                  </span>
+                ))}
+                {p.severityFilter.map(sev => (
+                  <span key={sev} className={SEVERITY_BADGE[sev]}>
+                    {SEVERITY_LABELS[sev]}
+                  </span>
+                ))}
+              </div>
+              <div className="text-xs text-surface-400 dark:text-surface-500">
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ============================================================
+// Shared: Rule Row
+// ============================================================
+
+function RuleRow({
+  rule, onToggle, showSource,
+}: {
+  rule: CheckRule
+  onToggle: (id: string) => void
+  showSource?: boolean
+}) {
+  return (
+    <div className="flex items-start justify-between p-4 hover:bg-surface-50/50 transition-colors dark:hover:bg-surface-800/50">
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-sm font-medium text-surface-900 dark:text-surface-100">{rule.name}</span>
+          <span className={SEVERITY_BADGE[rule.severity]}>
+            {SEVERITY_LABELS[rule.severity]}
+          </span>
+          {showSource && rule.sourceDoc && (
+            <span className="badge badge-hint">{rule.sourceDoc}</span>
+          )}
+        </div>
+        <p className="text-xs text-surface-400 mt-1 dark:text-surface-500">{rule.description}</p>
+        {rule.suggestion && (
+          <p className="text-xs text-surface-500 mt-1 italic dark:text-surface-400">建议：{rule.suggestion}</p>
+        )}
+      </div>
+      <ToggleSwitch checked={rule.enabled} onChange={() => onToggle(rule.id)} />
+    </div>
+  )
+}
+
+// ============================================================
+// Shared: Toggle Switch
+// ============================================================
+
+function ToggleSwitch({ checked, onChange }: { checked: boolean; onChange: () => void }) {
+  return (
+    <button
+      onClick={onChange}
+      className={clsx(
+        'relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors',
+        checked ? 'bg-brand-600' : 'bg-surface-300 dark:bg-surface-600'
+      )}
+    >
+      <span
+        className={clsx(
+          'inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform dark:bg-surface-200',
+          checked ? 'translate-x-4' : 'translate-x-1'
+        )}
+      />
+    </button>
+  )
+}
