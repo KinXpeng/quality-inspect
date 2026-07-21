@@ -1,0 +1,29 @@
+directories:
+  output: dist-electron
+  buildResources: build
+appId: com.qcheck.app
+productName: QCheck
+files:
+  - filter:
+      - electron/**/*
+      - frontend/dist/**/*
+      - dist-backend/**/*
+extraResources:
+  - from: dist-backend/
+    to: backend/
+    filter:
+      - '**/*'
+  - from: frontend/dist/
+    to: dist/
+    filter:
+      - '**/*'
+mac:
+  category: public.app-category.developer-tools
+  target: dmg
+win:
+  target: nsis
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+electronVersion: 31.7.7
