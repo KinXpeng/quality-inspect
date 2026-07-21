@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"quality-inspect/internal/ai"
 	"quality-inspect/internal/checker"
 	"quality-inspect/internal/models"
 	"quality-inspect/internal/quality"
@@ -27,11 +28,14 @@ type Router struct {
 	scanStore       map[string]*models.ScanResult
 	profileStore    map[string]*models.CheckProfile
 	customRuleStore map[string]models.CheckRule // ID → rule
+	aiConfig        *models.AIConfig
 	mu              sync.RWMutex
 	customRuleMu    sync.RWMutex
+	aiConfigMu      sync.RWMutex
 }
 
 const customRulesFile = "custom-rules.json"
+const aiConfigFile = "ai-config.json"
 
 // NewRouter creates a new API router
 func NewRouter() *Router {
@@ -42,6 +46,7 @@ func NewRouter() *Router {
 		customRuleStore: make(map[string]models.CheckRule),
 	}
 	r.loadCustomRules()
+	r.loadAIConfig()
 	r.setupRoutes()
 	return r
 }
@@ -85,7 +90,11 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/rules/custom", r.handleCustomRules)
 	r.mux.HandleFunc("/api/rules/custom/", r.handleCustomRuleByID)
 	r.mux.HandleFunc("/api/rules/update", r.handleUpdateRule)
+	r.mux.HandleFunc("/api/config/ai", r.handleAIConfig)
+	r.mux.HandleFunc("/api/config/ai/test", r.handleAIConfigTest)
+	r.mux.HandleFunc("/api/config/ai/models", r.handleAIConfigModels)
 	r.mux.HandleFunc("/api/scan", r.handleScan)
+	r.mux.HandleFunc("/api/scan/ai", r.handleAIScan)
 	r.mux.HandleFunc("/api/project/detect", r.handleDetectProject)
 	r.mux.HandleFunc("/api/quality/report", r.handleQualityReport)
 	r.mux.HandleFunc("/api/quality/improvements", r.handleImprovements)
@@ -992,3 +1001,416 @@ func sanitizeFilename(name string) string {
 
 // Ensure project path uses correct separators
 var _ = filepath.ToSlash
+
+// ---- AI Config ----
+
+// loadAIConfig loads AI configuration from file
+func (r *Router) loadAIConfig() {
+	data, err := os.ReadFile(aiConfigFile)
+	if err != nil {
+		return
+	}
+	var config models.AIConfig
+	if json.Unmarshal(data, &config) == nil {
+		r.aiConfigMu.Lock()
+		r.aiConfig = &config
+		r.aiConfigMu.Unlock()
+	}
+}
+
+// saveAIConfig persists AI configuration to file
+func (r *Router) saveAIConfig(config models.AIConfig) {
+	r.aiConfigMu.Lock()
+	r.aiConfig = &config
+	r.aiConfigMu.Unlock()
+
+	data, _ := json.MarshalIndent(config, "", "  ")
+	os.WriteFile(aiConfigFile, data, 0644)
+}
+
+// GET /api/config/ai  — get current config (apiKey masked)
+// POST /api/config/ai — update config
+func (r *Router) handleAIConfig(w http.ResponseWriter, req *http.Request) {
+	switch req.Method {
+	case "GET":
+		r.aiConfigMu.RLock()
+		config := r.aiConfig
+		r.aiConfigMu.RUnlock()
+		if config == nil {
+			writeJSON(w, http.StatusOK, models.AIConfig{})
+			return
+		}
+		// Mask API key for safe retrieval
+		safe := *config
+		if len(safe.APIKey) > 8 {
+			safe.APIKey = safe.APIKey[:4] + "****" + safe.APIKey[len(safe.APIKey)-4:]
+		} else if safe.APIKey != "" {
+			safe.APIKey = "****"
+		}
+		writeJSON(w, http.StatusOK, safe)
+
+	case "POST":
+		var config models.AIConfig
+		if err := readJSON(req, &config); err != nil {
+			writeError(w, http.StatusBadRequest, "Invalid config: "+err.Error())
+			return
+		}
+
+		r.aiConfigMu.RLock()
+		old := r.aiConfig
+		r.aiConfigMu.RUnlock()
+
+		// If API key is masked (contains ****), keep the old key
+		if strings.Contains(config.APIKey, "****") && old != nil && old.APIKey != "" {
+			config.APIKey = old.APIKey
+		}
+
+		// Set defaults for known providers
+		if config.Endpoint == "" {
+			switch config.Provider {
+			case "deepseek":
+				config.Endpoint = "https://api.deepseek.com"
+				if config.Model == "" {
+					config.Model = "deepseek-v4-flash"
+				}
+			case "glm":
+				config.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
+				if config.Model == "" {
+					config.Model = "glm-4-flash"
+				}
+			case "openai":
+				config.Endpoint = "https://api.openai.com/v1"
+				if config.Model == "" {
+					config.Model = "gpt-4o-mini"
+				}
+			default:
+				config.Provider = "custom"
+			}
+		}
+
+		r.saveAIConfig(config)
+		// Return updated (masked) config
+		safe := config
+		if len(safe.APIKey) > 8 {
+			safe.APIKey = safe.APIKey[:4] + "****" + safe.APIKey[len(safe.APIKey)-4:]
+		}
+		writeJSON(w, http.StatusOK, safe)
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}
+
+// POST /api/config/ai/test — test AI connection
+func (r *Router) handleAIConfigTest(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var config models.AIConfig
+	if err := readJSON(req, &config); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid config: "+err.Error())
+		return
+	}
+
+	// 如果前端传回的 apiKey 是脱敏版本（包含 ****），说明用户没改 key，
+	// 应该从后端存储中取真实 key 用于测试，否则会被 DeepSeek 当成无效 key 拒绝。
+	if strings.Contains(config.APIKey, "****") {
+		r.aiConfigMu.RLock()
+		saved := r.aiConfig
+		r.aiConfigMu.RUnlock()
+		if saved != nil && saved.APIKey != "" {
+			config.APIKey = saved.APIKey
+		} else {
+			// 后端没有保存过真实 key，但前端发来的是脱敏字符串 → 直接拒绝
+			writeError(w, http.StatusBadRequest, "API Key 未保存到后端，无法用脱敏值测试。请重新输入完整的 API Key 后再点测试连接。")
+			return
+		}
+	}
+
+	// 兜底：若 endpoint 为空，按 provider 填默认值
+	if config.Endpoint == "" {
+		switch config.Provider {
+		case "deepseek":
+			config.Endpoint = "https://api.deepseek.com"
+			if config.Model == "" {
+				config.Model = "deepseek-v4-flash"
+			}
+		case "glm":
+			config.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
+			if config.Model == "" {
+				config.Model = "glm-4-flash"
+			}
+		case "openai":
+			config.Endpoint = "https://api.openai.com/v1"
+			if config.Model == "" {
+				config.Model = "gpt-4o-mini"
+			}
+		}
+	}
+
+	// 检测 Anthropic 协议端点（本服务只支持 OpenAI 协议）
+	if msg := detectAnthropicEndpoint(config.Endpoint); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	svc := ai.NewService(config)
+	if err := svc.TestConnection(); err != nil {
+		writeError(w, http.StatusBadGateway, "连接失败: "+err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"message": "连接成功", "model": config.Model})
+}
+
+// GET /api/config/ai/models — 拉取供应商的可用模型列表
+func (r *Router) handleAIConfigModels(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "GET" && req.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var config models.AIConfig
+	if err := readJSON(req, &config); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid config: "+err.Error())
+		return
+	}
+
+	// 脱敏 key 还原
+	if strings.Contains(config.APIKey, "****") {
+		r.aiConfigMu.RLock()
+		saved := r.aiConfig
+		r.aiConfigMu.RUnlock()
+		if saved != nil && saved.APIKey != "" {
+			config.APIKey = saved.APIKey
+		} else {
+			writeError(w, http.StatusBadRequest, "API Key 未保存到后端，无法拉取模型列表。请先保存完整 API Key。")
+			return
+		}
+	}
+
+	// 兜底：endpoint 缺省时按 provider 填默认
+	if config.Endpoint == "" {
+		switch config.Provider {
+		case "deepseek":
+			config.Endpoint = "https://api.deepseek.com"
+		case "glm":
+			config.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
+		case "openai":
+			config.Endpoint = "https://api.openai.com/v1"
+		}
+	}
+
+	// 检测 Anthropic 协议端点（本服务只支持 OpenAI 协议）
+	if msg := detectAnthropicEndpoint(config.Endpoint); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	svc := ai.NewService(config)
+	models, err := svc.ListModels()
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "拉取失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": models, "endpoint": config.Endpoint})
+}
+
+// detectAnthropicEndpoint 检测 endpoint 是否是 Anthropic 协议端点。
+// 本服务只支持 OpenAI 兼容协议（Authorization: Bearer + /chat/completions），
+// 如果用户填了 /anthropic 或 /v1/messages，给出明确的中文错误。
+func detectAnthropicEndpoint(endpoint string) string {
+	lower := strings.ToLower(endpoint)
+	if strings.Contains(lower, "/anthropic") {
+		return "该 endpoint 看起来是 Anthropic 协议（含 /anthropic 路径），需要 x-api-key 鉴权和 /v1/messages 路径。本工具仅支持 OpenAI 协议，请改用基础端点，例如 https://api.deepseek.com（去掉 /anthropic 后缀）。"
+	}
+	if strings.Contains(lower, "/v1/messages") {
+		return "该 endpoint 路径 /v1/messages 是 Anthropic 协议。本工具仅支持 OpenAI 协议（/chat/completions），请改用供应商的 OpenAI 兼容端点。"
+	}
+	return ""
+}
+
+// POST /api/scan/ai — AI-enhanced code scan
+func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var scanReq models.ScanRequest
+	if err := readJSON(req, &scanReq); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
+		return
+	}
+
+	if scanReq.ProjectPath == "" {
+		writeError(w, http.StatusBadRequest, "projectPath is required")
+		return
+	}
+
+	// Validate AI config
+	r.aiConfigMu.RLock()
+	aiCfg := r.aiConfig
+	r.aiConfigMu.RUnlock()
+
+	if aiCfg == nil || aiCfg.APIKey == "" || aiCfg.Endpoint == "" {
+		writeError(w, http.StatusBadRequest, "AI 配置未完成，请先在设置页面配置 AI 模型")
+		return
+	}
+
+	absPath, err := filepath.Abs(scanReq.ProjectPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid project path: "+err.Error())
+		return
+	}
+	if info, err := os.Stat(absPath); err != nil || !info.IsDir() {
+		writeError(w, http.StatusBadRequest, "Project path is not a valid directory: "+absPath)
+		return
+	}
+
+	startTime := time.Now()
+
+	// First: regex scan to get candidate files and rules
+	var applicableRules []models.CheckRule
+	builtinRules := rules.GetBuiltinRules()
+
+	r.customRuleMu.RLock()
+	customRules := make([]models.CheckRule, 0, len(r.customRuleStore))
+	for _, rule := range r.customRuleStore {
+		customRules = append(customRules, rule)
+	}
+	r.customRuleMu.RUnlock()
+
+	if len(scanReq.RuleIDs) > 0 {
+		ruleIDSet := make(map[string]bool)
+		for _, id := range scanReq.RuleIDs {
+			ruleIDSet[id] = true
+		}
+		for _, rule := range builtinRules {
+			if ruleIDSet[rule.ID] && rule.Pattern != "" {
+				applicableRules = append(applicableRules, rule)
+			}
+		}
+		for _, rule := range customRules {
+			if ruleIDSet[rule.ID] && rule.Pattern != "" {
+				applicableRules = append(applicableRules, rule)
+			}
+		}
+	} else if scanReq.ProfileID != "" {
+		applicableRules = builtinRules
+		applicableRules = append(applicableRules, customRules...)
+	} else {
+		applicableRules = builtinRules
+		applicableRules = append(applicableRules, customRules...)
+	}
+
+	// Filter rules: only keep those with valid patterns
+	filtered := make([]models.CheckRule, 0)
+	for _, rule := range applicableRules {
+		if rule.Pattern != "" && rule.Enabled {
+			filtered = append(filtered, rule)
+		}
+	}
+
+	// Scan files
+	fileList, err := scanner.ScanFiles(absPath, scanReq.FileFilter)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to scan files: "+err.Error())
+		return
+	}
+
+	// AI service
+	aiSvc := ai.NewService(*aiCfg)
+
+	// Phase 2: Run regex scan to get candidate files
+	engine := checker.NewEngine(filtered)
+	allIssues, fileReports := engine.RunChecks(absPath, fileList.Files, filtered)
+
+	// Phase 3: AI review — send top issues to AI for enhanced analysis
+	aiIssues := make([]models.ScanIssue, 0)
+	// Pick up to 5 worst files for AI review
+	reviewedFiles := 0
+	issueOffset := len(allIssues)
+
+	for _, fr := range fileReports {
+		if fr.IssuesFound == 0 {
+			continue
+		}
+		if reviewedFiles >= 3 {
+			break
+		}
+		reviewedFiles++
+
+		fullPath := filepath.Join(absPath, fr.Path)
+		codeBytes, err := os.ReadFile(fullPath)
+		if err != nil {
+			continue
+		}
+		code := string(codeBytes)
+		if len(code) > 8000 {
+			code = code[:8000]
+		}
+
+		lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
+
+		// AI reviews the file
+		violations, err := aiSvc.AnalyzeWithRules(fr.Path, lang, code, filtered, 500)
+		if err != nil {
+			fr.Error = fmt.Sprintf("AI 分析失败: %v", err)
+			continue
+		}
+
+		for _, v := range violations {
+			issueOffset++
+			aiIssues = append(aiIssues, models.ScanIssue{
+				ID:         fmt.Sprintf("AI-%d", issueOffset),
+				RuleID:     v.RuleID,
+				RuleName:   v.RuleName,
+				Severity:   models.Severity(v.Severity),
+				File:       fr.Path,
+				Line:       v.Line,
+				Message:    v.Message,
+				Suggestion: v.Suggestion,
+				Snippet:    v.Code,
+			})
+		}
+	}
+
+	// Merge results
+	allIssues = append(allIssues, aiIssues...)
+
+	// Rebuild summary
+	summary := models.IssueSummary{
+		Total:      len(allIssues),
+		BySeverity: make(map[models.Severity]int),
+		ByCategory: make(map[string]int),
+	}
+	for _, issue := range allIssues {
+		summary.BySeverity[issue.Severity]++
+		summary.ByCategory[string(issue.Category)]++
+	}
+
+	duration := time.Since(startTime).Milliseconds()
+	scanID := generateID()
+
+	result := &models.ScanResult{
+		ID:           scanID,
+		ProjectPath:  absPath,
+		Timestamp:    models.NowTimestamp(),
+		Duration:     duration,
+		TotalFiles:   fileList.TotalFiles,
+		ScannedFiles: len(fileList.Files),
+		AppliedRules: len(applicableRules),
+		Issues:       allIssues,
+		FileReports:  fileReports,
+		Summary:      summary,
+	}
+
+	r.mu.Lock()
+	r.scanStore[scanID] = result
+	r.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, result)
+}

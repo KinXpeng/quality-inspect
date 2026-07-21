@@ -2,7 +2,7 @@
 import type {
   ScanRequest, ScanResult, CheckRule, QualityReport,
   ParseMdRulesRequest, ParseMdRulesResponse, ProjectInfo,
-  ScanHistory, ImprovementItem, CheckProfile,
+  ScanHistory, ImprovementItem, CheckProfile, AIConfig,
 } from '../types'
 
 const BASE_URL = '/api'
@@ -148,4 +148,28 @@ export async function locateDirectory(name: string): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+// ---- AI 配置 ----
+
+export async function getAIConfig(): Promise<AIConfig> {
+  return request('/config/ai')
+}
+
+export async function saveAIConfig(config: AIConfig): Promise<AIConfig> {
+  return request('/config/ai', { method: 'POST', body: JSON.stringify(config) })
+}
+
+export async function testAIConnection(config: AIConfig): Promise<void> {
+  return request('/config/ai/test', { method: 'POST', body: JSON.stringify(config) })
+}
+
+export async function listAIModels(config: AIConfig): Promise<{ models: string[]; endpoint: string }> {
+  return request('/config/ai/models', { method: 'POST', body: JSON.stringify(config) })
+}
+
+// ---- AI 扫描 ----
+
+export async function scanProjectAI(params: ScanRequest): Promise<ScanResult> {
+  return request('/scan/ai', { method: 'POST', body: JSON.stringify(params) })
 }

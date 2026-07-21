@@ -253,6 +253,18 @@ type ParseMdRulesResponse struct {
 	Errors  []string    `json:"errors"`
 }
 
+// ---- AI 配置 ----
+
+// AIConfig AI 模型配置
+type AIConfig struct {
+	Provider   string `json:"provider"`              // openai | deepseek | glm | custom
+	Endpoint   string `json:"endpoint"`              // 基础 URL（如 https://api.deepseek.com）或完整 URL
+	APIKey     string `json:"apiKey"`
+	Model      string `json:"model"`                 // 模型名
+	Enabled    bool   `json:"enabled"`
+	UseFullPath bool  `json:"useFullPath,omitempty"` // endpoint 是否是完整 URL（含 /v1/chat/completions 或 /v1/messages 等）
+}
+
 // ---- 历史记录 ----
 
 // ScanHistory 扫描历史

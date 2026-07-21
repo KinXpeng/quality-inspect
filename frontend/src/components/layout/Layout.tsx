@@ -4,7 +4,7 @@ import { useStore } from '../../store'
 import {
   LayoutDashboard, FolderOpen, ShieldCheck,
   Search, BarChart3, FileText,
-  ChevronLeft, Activity, Sun, Moon, Monitor,
+  ChevronLeft, Activity, Sun, Moon, Monitor, Settings,
   ShieldCheck as ShieldIcon,
 } from 'lucide-react'
 import clsx from 'clsx'
@@ -124,6 +124,21 @@ export default function Layout({ children }: { children: ReactNode }) {
             </div>
           ))}
         </nav>
+
+        {/* 设置入口 */}
+        <NavLink
+          to="/settings"
+          className={({ isActive }) => clsx(
+            'flex items-center gap-3 rounded-lg text-sm font-medium transition-all duration-150 mx-3 mb-1',
+            sidebarOpen ? 'px-3 py-2.5' : 'px-3 py-2.5 justify-center',
+            isActive
+              ? 'bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-400'
+              : 'text-surface-400 hover:bg-surface-50 dark:hover:bg-surface-800 hover:text-surface-600 dark:hover:text-surface-300'
+          )}
+        >
+          <Settings size={20} className="flex-shrink-0" />
+          {sidebarOpen && <span className="whitespace-nowrap">设置</span>}
+        </NavLink>
 
         {/* 底部 */}
         <div className={clsx(

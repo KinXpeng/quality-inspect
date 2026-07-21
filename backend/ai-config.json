@@ -1,0 +1,7 @@
+{
+  "provider": "deepseek",
+  "endpoint": "https://api.deepseek.com",
+  "apiKey": "sk-f6d6fbc5101a4734bdef656a1270c165",
+  "model": "deepseek-v4-pro",
+  "enabled": true
+}

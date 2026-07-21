@@ -28,6 +28,7 @@ interface AppState {
   isScanning: boolean
   scanError: string
   scan: (projectPath: string, ruleIds?: string[], profileId?: string) => Promise<void>
+  scanAI: (projectPath: string, ruleIds?: string[], profileId?: string) => Promise<void>
   clearScanError: () => void
 
   // 结果
@@ -174,6 +175,17 @@ export const useStore = create<AppState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : '扫描失败，请检查项目路径和后端服务是否正常运行'
       console.error('[QCheck] Scan failed:', msg)
+      set({ isScanning: false, scanError: msg })
+    }
+  },
+  scanAI: async (projectPath, ruleIds, profileId) => {
+    set({ isScanning: true, scanResult: null, scanError: '' })
+    try {
+      const result = await api.scanProjectAI({ projectPath, ruleIds, profileId })
+      set({ scanResult: result, isScanning: false })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI 扫描失败，请检查 AI 配置是否正确'
+      console.error('[QCheck] AI scan failed:', msg)
       set({ isScanning: false, scanError: msg })
     }
   },

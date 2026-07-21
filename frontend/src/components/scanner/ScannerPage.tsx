@@ -4,7 +4,7 @@ import { useStore } from '../../store'
 import {
   Search, Zap, Loader2, CheckCircle2, AlertCircle, ChevronDown,
   ChevronRight, ShieldCheck, Gauge, Atom, Component, FolderOpen,
-  CheckSquare, Square, Layers, FileCode, X, AlertTriangle,
+  CheckSquare, Square, Layers, FileCode, X, AlertTriangle, Sparkles,
 } from 'lucide-react'
 import clsx from 'clsx'
 import {
@@ -56,6 +56,7 @@ export default function ScannerPage() {
   const scanResult = useStore(s => s.scanResult)
   const scanError = useStore(s => s.scanError)
   const scan = useStore(s => s.scan)
+  const scanAI = useStore(s => s.scanAI)
   const clearScanError = useStore(s => s.clearScanError)
   const loadQualityReport = useStore(s => s.loadQualityReport)
 
@@ -64,6 +65,7 @@ export default function ScannerPage() {
   const [collapsedCats, setCollapsedCats] = useState<Set<string>>(new Set())
   const [selectedProfileId, setSelectedProfileId] = useState('')
   const [showConfirm, setShowConfirm] = useState(false)
+  const [useAI, setUseAI] = useState(false)
 
   useEffect(() => {
     loadProfiles()
@@ -157,7 +159,11 @@ export default function ScannerPage() {
     if (!project) return
     setShowConfirm(false)
     const ruleIds = Array.from(selectedRuleIds)
-    await scan(project.path, ruleIds.length > 0 ? ruleIds : undefined, selectedProfileId || undefined)
+    if (useAI) {
+      await scanAI(project.path, ruleIds.length > 0 ? ruleIds : undefined, selectedProfileId || undefined)
+    } else {
+      await scan(project.path, ruleIds.length > 0 ? ruleIds : undefined, selectedProfileId || undefined)
+    }
   }
 
   // Load quality report when scan completes
@@ -500,10 +506,30 @@ export default function ScannerPage() {
               共 <span className="font-semibold text-surface-700 dark:text-surface-200">{selectedRulesBreakdown.total}</span> 条
             </span>
           </div>
+
+          {/* AI 模式切换 */}
+          <button
+            onClick={() => setUseAI(!useAI)}
+            className={clsx(
+              'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all',
+              useAI
+                ? 'bg-purple-50 border-purple-300 text-purple-700 dark:bg-purple-900/30 dark:border-purple-400 dark:text-purple-400'
+                : 'bg-surface-50 border-surface-200 text-surface-500 dark:bg-surface-800 dark:border-surface-700 dark:text-surface-400'
+            )}
+          >
+            <Sparkles size={14} className={useAI ? 'animate-pulse-soft' : ''} />
+            {useAI ? 'AI 智能检测' : '规则匹配'}
+          </button>
+
           <button
             onClick={handleScan}
             disabled={isScanning}
-            className="btn btn-primary"
+            className={clsx(
+              'btn',
+              useAI
+                ? 'bg-purple-600 text-white hover:bg-purple-700'
+                : 'bg-brand-600 text-white hover:bg-brand-700'
+            )}
           >
             <Zap size={18} />
             确认并扫描
@@ -641,6 +667,17 @@ export default function ScannerPage() {
                   <span className="font-medium text-surface-800 dark:text-surface-200">
                     {profiles.find(p => p.id === selectedProfileId)?.name}
                   </span>
+                </div>
+              )}
+
+              {/* AI 模式提示 */}
+              {useAI && (
+                <div className="flex items-start gap-2 p-3 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800">
+                  <Sparkles size={16} className="text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5 animate-pulse-soft" />
+                  <div className="text-xs text-purple-700 dark:text-purple-400">
+                    已启用 <strong>AI 智能检测</strong>模式。AI 将结合规则描述和代码上下文，
+                    智能识别实际违规项并提供精准的修复建议，避免死板的正则匹配误报。
+                  </div>
                 </div>
               )}
 

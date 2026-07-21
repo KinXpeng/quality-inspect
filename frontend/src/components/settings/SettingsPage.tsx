@@ -1,0 +1,476 @@
+import { useState, useEffect, useRef } from 'react'
+import { useStore } from '../../store'
+import * as api from '../../services/api'
+import type { AIConfig } from '../../types'
+import {
+  Settings, Cpu, Key, Globe, Wifi, CheckCircle2, AlertCircle,
+  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter,
+} from 'lucide-react'
+import clsx from 'clsx'
+
+const PROVIDERS: { id: string; label: string; icon: typeof Cpu; endpoint: string; model: string }[] = [
+  { id: 'deepseek', label: 'DeepSeek', icon: Cpu, endpoint: 'https://api.deepseek.com', model: 'deepseek-v4-flash' },
+  { id: 'glm', label: '智谱 GLM', icon: Cpu, endpoint: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+  { id: 'openai', label: 'OpenAI', icon: Cpu, endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { id: 'custom', label: '自定义', icon: Globe, endpoint: '', model: '' },
+]
+
+// 清洗后端返回的错误信息：移除可能泄漏的 API key / 内部 token
+function sanitizeError(raw: string): string {
+  if (!raw) return ''
+  return raw
+    .replace(/Your\s+api\s+key[^\n,"}]*[,}]?/gi, 'Your api key: *** ')
+    .replace(/(sk-|gsk-|Bearer\s+)[A-Za-z0-9_\-]{8,}/g, '$1***')
+    .slice(0, 400)
+}
+
+// 检测 endpoint 是否是 Anthropic 协议端点（本工具仅支持 OpenAI 兼容协议）
+function detectAnthropicEndpoint(endpoint: string): { isAnthropic: boolean; reason: string } {
+  const lower = endpoint.toLowerCase()
+  if (lower.includes('/anthropic')) {
+    return {
+      isAnthropic: true,
+      reason: '该端点是 Anthropic 协议（base_url 含 /anthropic），需要 x-api-key 鉴权和 /v1/messages 请求路径。本工具仅支持 OpenAI 协议，请改用 https://api.deepseek.com（去掉 /anthropic 后缀）。',
+    }
+  }
+  if (lower.endsWith('/v1/messages') || lower.includes('/v1/messages')) {
+    return {
+      isAnthropic: true,
+      reason: '该路径 /v1/messages 是 Anthropic 协议。本工具仅支持 OpenAI 协议（/v1/chat/completions），请改用供应商的 OpenAI 兼容端点。',
+    }
+  }
+  return { isAnthropic: false, reason: '' }
+}
+
+export default function SettingsPage() {
+  const [config, setConfig] = useState<AIConfig>({
+    provider: 'deepseek',
+    endpoint: '',
+    apiKey: '',
+    model: '',
+    enabled: false,
+    useFullPath: false,
+  })
+  const [loading, setLoading] = useState(false)
+  const [testResult, setTestResult] = useState<'idle' | 'testing' | 'success' | 'error'>('idle')
+  const [testError, setTestError] = useState('')
+  const [testErrorExpanded, setTestErrorExpanded] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const [saved, setSaved] = useState(false)
+  const [showKey, setShowKey] = useState(false)
+
+  // 模型列表
+  const [modelList, setModelList] = useState<string[]>([])
+  const [loadingModels, setLoadingModels] = useState(false)
+  const [modelListError, setModelListError] = useState('')
+  const lastFetchedKey = useRef('')
+
+  // 加载现有配置
+  useEffect(() => {
+    (async () => {
+      try {
+        const cfg = await api.getAIConfig()
+        if (cfg.provider) {
+          setConfig(prev => ({ ...prev, ...cfg }))
+        }
+      } catch { /* ignore */ }
+    })()
+  }, [])
+
+  // 选择供应商时自动填充 endpoint 和 model（如果用户没改过）
+  const selectProvider = (id: string) => {
+    const presets = PROVIDERS.find(p => p.id === id)
+    setConfig(prev => ({
+      ...prev,
+      provider: id as AIConfig['provider'],
+      endpoint: id !== 'custom' && presets ? presets.endpoint : prev.endpoint,
+      model: id !== 'custom' && presets ? presets.model : prev.model,
+    }))
+    setSaved(false)
+  }
+
+  const handleSave = async () => {
+    setLoading(true)
+    setSaveError('')
+    try {
+      const result = await api.saveAIConfig(config)
+      setConfig(result)
+      setSaved(true)
+      setTimeout(() => setSaved(false), 3000)
+    } catch (err) {
+      setSaveError(sanitizeError(err instanceof Error ? err.message : '保存失败'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleTest = async () => {
+    setTestResult('testing')
+    setTestError('')
+    setTestErrorExpanded(false)
+    try {
+      await api.testAIConnection(config)
+      setTestResult('success')
+    } catch (err) {
+      setTestResult('error')
+      setTestError(sanitizeError(err instanceof Error ? err.message : '连接失败'))
+    }
+  }
+
+  // 拉取模型列表
+  const handleFetchModels = async () => {
+    setLoadingModels(true)
+    setModelListError('')
+    setModelList([])
+    const signature = `${config.endpoint}|${config.apiKey}|${config.useFullPath}|${config.provider}`
+    lastFetchedKey.current = signature
+    try {
+      const res = await api.listAIModels(config)
+      // 避免过期请求覆盖新数据
+      if (lastFetchedKey.current === signature) {
+        setModelList(res.models || [])
+      }
+    } catch (err) {
+      setModelListError(sanitizeError(err instanceof Error ? err.message : '拉取失败'))
+    } finally {
+      setLoadingModels(false)
+    }
+  }
+
+  return (
+    <div className="p-6 space-y-6 max-w-2xl mx-auto">
+      <div>
+        <h1 className="text-xl font-bold text-surface-900 dark:text-surface-100">设置</h1>
+        <p className="text-sm text-surface-500 mt-1 dark:text-surface-400">配置 AI 模型 API 以启用智能代码检测</p>
+      </div>
+
+      {/* AI 配置卡片 */}
+      <div className="card p-6 space-y-5">
+        <div className="flex items-center gap-2">
+          <Cpu size={18} className="text-brand-600 dark:text-brand-400" />
+          <h2 className="text-sm font-semibold text-surface-700 dark:text-surface-300">AI 模型配置</h2>
+        </div>
+
+        {/* 供应商选择 */}
+        <div>
+          <label className="text-xs font-medium text-surface-500 mb-2 block dark:text-surface-400">API 供应商</label>
+          <div className="grid grid-cols-4 gap-2">
+            {PROVIDERS.map(prov => (
+              <button
+                key={prov.id}
+                onClick={() => selectProvider(prov.id)}
+                className={clsx(
+                  'flex flex-col items-center gap-1 p-3 rounded-lg border text-xs font-medium transition-all',
+                  config.provider === prov.id
+                    ? 'border-brand-500 bg-brand-50 text-brand-700 dark:border-brand-400 dark:bg-brand-900/30 dark:text-brand-400'
+                    : 'border-surface-200 text-surface-500 hover:border-surface-300 dark:border-surface-800 dark:text-surface-400 dark:hover:border-surface-700'
+                )}
+              >
+                <prov.icon size={18} />
+                {prov.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* API 地址 */}
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="text-xs font-medium text-surface-500 dark:text-surface-400">
+              <Globe size={12} className="inline mr-1" />
+              API 地址
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-surface-500 dark:text-surface-400 cursor-pointer select-none hover:text-surface-700 dark:hover:text-surface-300">
+              <input
+                type="checkbox"
+                checked={!!config.useFullPath}
+                onChange={e => {
+                  setConfig(p => ({ ...p, useFullPath: e.target.checked }))
+                  setSaved(false)
+                }}
+                className="w-3 h-3 rounded border-surface-300 text-brand-600 focus:ring-brand-500 dark:border-surface-600 dark:bg-surface-800"
+              />
+              <span>使用完整路径（含 <code className="px-1 rounded bg-surface-100 dark:bg-surface-800 text-[10px]">/v1/chat/completions</code>）</span>
+            </label>
+          </div>
+          <input
+            type="text"
+            value={config.endpoint}
+            onChange={e => setConfig(p => ({ ...p, endpoint: e.target.value }))}
+            placeholder={
+              config.useFullPath
+                ? 'https://api.deepseek.com/v1/chat/completions'
+                : 'https://api.deepseek.com'
+            }
+            className="input font-mono text-xs"
+          />
+          <p className="text-[10px] text-surface-400 mt-1 dark:text-surface-500">
+            {config.useFullPath
+              ? '已勾选「完整路径」，系统将直接使用此地址发起请求，不做任何追加'
+              : '未勾选时，系统会按供应商规范自动追加 /v1/chat/completions 路径'}
+          </p>
+          {/* Anthropic 协议检测警告 */}
+          {(() => {
+            const det = detectAnthropicEndpoint(config.endpoint)
+            if (!det.isAnthropic) return null
+            const baseMatch = config.endpoint.match(/^(https?:\/\/[^/]+)/i)
+            const base = baseMatch ? baseMatch[1] : 'https://api.deepseek.com'
+            return (
+              <div className="mt-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 dark:bg-amber-900/20 dark:border-amber-800/50">
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={13} className="flex-shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mb-0.5">
+                      端点协议不兼容
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-amber-700/90 dark:text-amber-300/90 break-words">
+                      {det.reason}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfig(p => ({ ...p, endpoint: base, useFullPath: false }))
+                        setSaved(false)
+                      }}
+                      className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-amber-600 text-white hover:bg-amber-700 transition-colors"
+                    >
+                      切换为 OpenAI 兼容端点
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )
+          })()}
+        </div>
+
+        {/* Model */}
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="text-xs font-medium text-surface-500 dark:text-surface-400">
+              <Settings size={12} className="inline mr-1" />
+              模型名称
+            </label>
+            <button
+              type="button"
+              onClick={handleFetchModels}
+              disabled={loadingModels || !config.endpoint || !config.apiKey}
+              className={clsx(
+                'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors',
+                'text-brand-600 dark:text-brand-400 hover:bg-brand-50 dark:hover:bg-brand-900/30',
+                'disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent'
+              )}
+              title="从供应商拉取可用模型列表"
+            >
+              {loadingModels ? (
+                <Loader2 size={11} className="animate-spin" />
+              ) : (
+                <ListFilter size={11} />
+              )}
+              获取模型列表
+            </button>
+          </div>
+          <input
+            type="text"
+            list="ai-model-options"
+            value={config.model}
+            onChange={e => setConfig(p => ({ ...p, model: e.target.value }))}
+            placeholder="deepseek-v4-flash"
+            className="input font-mono text-xs"
+          />
+          <datalist id="ai-model-options">
+            {modelList.map(m => <option key={m} value={m} />)}
+          </datalist>
+          <div className="mt-1 min-h-[14px] text-[10px]">
+            {modelListError ? (
+              <span className="text-amber-600 dark:text-amber-400 break-all">{modelListError}</span>
+            ) : modelList.length > 0 ? (
+              <span className="text-surface-400 dark:text-surface-500">
+                已加载 {modelList.length} 个模型，可下拉选择或手动输入
+              </span>
+            ) : !config.apiKey || !config.endpoint ? (
+              <span className="text-surface-400 dark:text-surface-500">
+                填好 API 地址和 Key 后点「获取模型列表」可下拉选择
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        {/* API Key */}
+        <div>
+          <label className="text-xs font-medium text-surface-500 mb-1.5 block dark:text-surface-400">
+            <Key size={12} className="inline mr-1" />
+            API Key
+          </label>
+          <div className="relative">
+            <input
+              type={showKey ? 'text' : 'password'}
+              value={config.apiKey}
+              onChange={e => setConfig(p => ({ ...p, apiKey: e.target.value }))}
+              placeholder="sk-xxxxxxxxxxxxxxxx"
+              className="input font-mono text-xs pr-10"
+            />
+            <button
+              onClick={() => setShowKey(!showKey)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-surface-400 hover:text-surface-600 dark:hover:text-surface-300"
+            >
+              {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+            </button>
+          </div>
+          <p className="text-[10px] text-surface-400 mt-1 dark:text-surface-500">
+            API Key 存储在服务器本地，不会外传
+          </p>
+        </div>
+
+        {/* 启用开关 */}
+        <div className="flex items-center justify-between py-2 border-t border-surface-100 dark:border-surface-800">
+          <div>
+            <div className="text-sm font-medium text-surface-700 dark:text-surface-300">启用 AI 检测</div>
+            <div className="text-xs text-surface-400 dark:text-surface-500">扫描时优先使用 AI 智能识别代码问题</div>
+          </div>
+          <button
+            onClick={() => setConfig(p => ({ ...p, enabled: !p.enabled }))}
+            className={clsx(
+              'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',
+              config.enabled ? 'bg-brand-600' : 'bg-surface-300 dark:bg-surface-600'
+            )}
+          >
+            <span className={clsx(
+              'inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform',
+              config.enabled ? 'translate-x-6' : 'translate-x-1'
+            )} />
+          </button>
+        </div>
+
+        {/* 操作按钮 */}
+        <div className="flex flex-wrap items-center gap-3 pt-2">
+          <button onClick={handleSave} disabled={loading} className="btn btn-primary">
+            {loading ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+            保存配置
+          </button>
+          <button onClick={handleTest} disabled={testResult === 'testing'} className="btn btn-outline-brand">
+            {testResult === 'testing' ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Wifi size={14} />
+            )}
+            测试连接
+          </button>
+
+          {/* 行内状态徽标（短信息） */}
+          {testResult === 'testing' && (
+            <span className="flex items-center gap-1 text-xs text-surface-500 dark:text-surface-400">
+              <Loader2 size={12} className="animate-spin" /> 正在测试…
+            </span>
+          )}
+          {testResult === 'success' && (
+            <span className="inline-flex items-center gap-1 text-xs text-green-600 dark:text-green-400 font-medium">
+              <CheckCircle2 size={12} /> 连接成功
+            </span>
+          )}
+          {saved && (
+            <span className="inline-flex items-center gap-1 text-xs text-green-600 dark:text-green-400 font-medium animate-fade-in">
+              <CheckCircle2 size={12} /> 已保存
+            </span>
+          )}
+        </div>
+
+        {/* 保存错误 */}
+        {saveError && (
+          <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 dark:bg-red-900/20 dark:border-red-800/50 dark:text-red-300">
+            <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
+            <span className="flex-1 break-all">{saveError}</span>
+            <button onClick={() => setSaveError('')} className="flex-shrink-0 opacity-60 hover:opacity-100">
+              <X size={12} />
+            </button>
+          </div>
+        )}
+
+        {/* 测试连接错误（独立卡片，长信息可展开） */}
+        {testResult === 'error' && testError && (
+          <ErrorAlert
+            message={testError}
+            expanded={testErrorExpanded}
+            onToggle={() => setTestErrorExpanded(v => !v)}
+            onDismiss={() => { setTestResult('idle'); setTestError('') }}
+          />
+        )}
+      </div>
+
+      {/* 说明 */}
+      <div className="card p-5 space-y-3">
+        <h3 className="text-xs font-semibold text-surface-500 dark:text-surface-400">关于 AI 检测模式</h3>
+        <p className="text-xs text-surface-400 leading-relaxed dark:text-surface-500">
+          配置 AI 模型后，扫描时将首先使用正则规则快速识别潜在问题，
+          然后由 AI 对发现的问题进行智能复核，提供更精准的上下文感知分析结果。
+          AI 会结合规则描述和实际代码内容，给出具有实际意义的修复建议，
+          而不是僵硬的模板匹配。
+        </p>
+        <div className="text-xs text-surface-400 dark:text-surface-500 space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-1 rounded-full bg-brand-400" />
+            支持所有 OpenAI 兼容 API（DeepSeek、GLM、GPT-4 等）
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-1 rounded-full bg-brand-400" />
+            API Key 存储在后端服务器本地，不会外泄
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-1 rounded-full bg-brand-400" />
+            推荐使用 DeepSeek（便宜）或 GLM-4-Flash（免费额度）
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// === 错误提示卡片（长信息可展开/收起） ===
+function ErrorAlert({
+  message,
+  expanded,
+  onToggle,
+  onDismiss,
+}: {
+  message: string
+  expanded: boolean
+  onToggle: () => void
+  onDismiss: () => void
+}) {
+  const isLong = message.length > 80
+  const display = expanded || !isLong ? message : message.slice(0, 80) + '…'
+
+  return (
+    <div className="rounded-lg bg-red-50 border border-red-200 dark:bg-red-900/20 dark:border-red-800/50 overflow-hidden">
+      <div className="flex items-start gap-2 p-3">
+        <AlertCircle size={14} className="flex-shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+        <div className="flex-1 min-w-0">
+          <div className="text-xs font-semibold text-red-700 dark:text-red-300 mb-0.5">
+            连接失败
+          </div>
+          <pre className="text-[11px] leading-relaxed text-red-600/90 dark:text-red-300/90 font-mono whitespace-pre-wrap break-all m-0">
+            {display}
+          </pre>
+        </div>
+        <button
+          onClick={onDismiss}
+          className="flex-shrink-0 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 opacity-60 hover:opacity-100"
+          title="关闭"
+        >
+          <X size={12} />
+        </button>
+      </div>
+      {isLong && (
+        <button
+          onClick={onToggle}
+          className="w-full flex items-center justify-center gap-1 py-1.5 text-[11px] text-red-600 dark:text-red-400 hover:bg-red-100/60 dark:hover:bg-red-900/30 border-t border-red-200/60 dark:border-red-800/40 transition-colors"
+        >
+          {expanded ? (
+            <><ChevronUp size={12} /> 收起详情</>
+          ) : (
+            <><ChevronDown size={12} /> 展开完整错误</>
+          )}
+        </button>
+      )}
+    </div>
+  )
+}

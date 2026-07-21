@@ -35,6 +35,17 @@ type CheckFileResult struct {
 	FileReport   models.FileReport
 }
 
+// Safety limits to prevent catastrophic over-matching from broad patterns
+const (
+	// MaxMatchesPerRulePerFile: if a single rule matches more than this many lines
+	// in a single file, it is considered too broad and skipped for that file.
+	MaxMatchesPerRulePerFile = 50
+	// MaxIssuesPerFile: total issues cap for a single file. Stops scanning if exceeded.
+	MaxIssuesPerFile = 200
+	// MaxTotalIssues: global cap across all files to prevent runaway scans.
+	MaxTotalIssues = 10000
+)
+
 // CheckFile runs all applicable rules against a single file.
 // issueOffset is the global issue counter to ensure unique IDs across files.
 func (e *Engine) CheckFile(basePath, filePath string, rules []models.CheckRule, issueOffset int) CheckFileResult {
@@ -71,18 +82,59 @@ func (e *Engine) CheckFile(basePath, filePath string, rules []models.CheckRule, 
 
 		result.RulesApplied++
 
+		// Reject empty patterns immediately — an empty regex matches every position
+		// in every string, which would cause catastrophic false positives.
+		if rule.Pattern == "" {
+			result.FileReport.SkippedRules = append(result.FileReport.SkippedRules,
+				fmt.Sprintf("%s (正则表达式为空 — MD 文档未正确解析出匹配模式，请检查 MD 格式)", rule.ID))
+			result.RulesSkipped++
+			result.RulesApplied--
+			continue
+		}
+
 		// Compile the rule's regex pattern
 		re, err := regexp.Compile(rule.Pattern)
 		if err != nil {
 			result.FileReport.SkippedRules = append(result.FileReport.SkippedRules,
 				fmt.Sprintf("%s (正则编译失败: %s)", rule.ID, rule.Pattern))
+			result.RulesSkipped++
+			result.RulesApplied--
 			continue
 		}
+
+		// Count matches for this rule to detect over-broad patterns
+		ruleMatchCount := 0
 
 		for lineNum, line := range lines {
 			loc := re.FindStringIndex(line)
 			if loc == nil {
 				continue
+			}
+
+			ruleMatchCount++
+			if ruleMatchCount > MaxMatchesPerRulePerFile {
+				// Rule matches too broadly in this file — abort scanning with this rule
+				// for this file, and remove its already-counted issues to keep results clean.
+				result.RulesSkipped++
+				result.RulesApplied--
+				// Remove the issues already added for this rule (keep only the first
+				// MaxMatchesPerRulePerFile as a sample, drop the rest).
+				excessStart := len(result.Issues) - MaxMatchesPerRulePerFile
+				if excessStart > 0 {
+					result.Issues = result.Issues[:excessStart]
+				}
+				// Adjust file-level stats
+				result.FileReport.IssuesFound = len(result.Issues)
+				for _, s := range []models.Severity{models.SeverityError, models.SeverityWarning, models.SeverityInfo, models.SeverityHint} {
+					result.FileReport.BySeverity[s] = 0
+				}
+				for _, iss := range result.Issues {
+					result.FileReport.BySeverity[iss.Severity]++
+				}
+				result.FileReport.SkippedRules = append(result.FileReport.SkippedRules,
+					fmt.Sprintf("%s (匹配过多: 超过 %d 处匹配，疑似正则过于宽泛，pattern=%s)",
+						rule.ID, MaxMatchesPerRulePerFile, rule.Pattern))
+				break
 			}
 
 			issueCounter++
@@ -113,6 +165,18 @@ func (e *Engine) CheckFile(basePath, filePath string, rules []models.CheckRule, 
 			result.Issues = append(result.Issues, issue)
 			result.FileReport.IssuesFound++
 			result.FileReport.BySeverity[rule.Severity]++
+
+			// Stop scanning file if total issues cap is reached
+			if len(result.Issues) >= MaxIssuesPerFile {
+				break
+			}
+		}
+
+		// If file cap reached, stop processing remaining rules
+		if len(result.Issues) >= MaxIssuesPerFile {
+			result.FileReport.SkippedRules = append(result.FileReport.SkippedRules,
+				fmt.Sprintf("文件问题数已达上限 %d，停止扫描后续规则", MaxIssuesPerFile))
+			break
 		}
 	}
 
@@ -132,6 +196,11 @@ func (e *Engine) RunChecks(basePath string, files []string, rules []models.Check
 		issueOffset += len(result.Issues)
 
 		fileReports = append(fileReports, result.FileReport)
+
+		// Global cap to prevent runaway scans
+		if len(allIssues) >= MaxTotalIssues {
+			break
+		}
 	}
 
 	return allIssues, fileReports

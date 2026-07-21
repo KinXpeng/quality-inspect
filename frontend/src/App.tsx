@@ -9,6 +9,7 @@ import ScannerPage from './components/scanner/ScannerPage'
 import ResultsPage from './components/results/ResultsPage'
 import QualityPage from './components/quality/QualityPage'
 import ReportsPage from './components/reports/ReportsPage'
+import SettingsPage from './components/settings/SettingsPage'
 import { WifiOff, RefreshCw } from 'lucide-react'
 
 function Banner() {
@@ -61,6 +62,7 @@ export default function App() {
           <Route path="/results" element={<ResultsPage />} />
           <Route path="/quality" element={<QualityPage />} />
           <Route path="/reports" element={<ReportsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
         </Routes>
       </Layout>
     </div>

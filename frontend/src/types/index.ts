@@ -2,6 +2,19 @@
 // 共享类型定义 — 前后端数据契约
 // ============================================================
 
+// ---- AI 配置 ----
+
+export interface AIConfig {
+  provider: 'openai' | 'deepseek' | 'glm' | 'custom'
+  endpoint: string
+  apiKey: string
+  model: string
+  enabled: boolean
+  /** endpoint 是否是完整 API 路径（含 /v1/chat/completions 或 /v1/messages 等），
+   *  勾上后系统不再追加任何路径 */
+  useFullPath?: boolean
+}
+
 // ---- 检查规则 ----
 
 export type Severity = 'error' | 'warning' | 'info' | 'hint'
