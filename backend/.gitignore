@@ -11,11 +11,17 @@ qcheck-server.exe
 qcheck
 qcheck.exe
 
-# Local SQLite database (user data)
+# Local SQLite database (user data — DO NOT commit)
+# qcheck.db contains the user's AI key, custom rules, scan history, etc.
+# qcheck.db.template is the empty schema template that IS committed (see below).
 qcheck.db
 qcheck.db-journal
 qcheck.db-wal
 qcheck.db-shm
+
+# Empty database schema template (committed to git)
+# Other devs will see this and the app will copy it to qcheck.db on first run.
+!qcheck.db.template
 
 # Go test/coverage
 *.coverprofile

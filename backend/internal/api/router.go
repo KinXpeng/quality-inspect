@@ -373,6 +373,11 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 	}
 
 	if len(optimized) > 0 {
+		// Replace semantics: delete old rules from the same source document first
+		// so re-uploading the same MD doesn't accumulate old (potentially English) rules.
+		if err := r.store.DeleteCustomRulesByDoc(request.Name); err != nil {
+			log.Println("[Router] delete old rules for doc:", err)
+		}
 		if err := r.store.SaveCustomRules(optimized); err != nil {
 			log.Println("[Router] save ai-optimized rules:", err)
 		}
@@ -1850,10 +1855,12 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 			customOnlyRules++
 		}
 	}
-	maxFilesToReview := 1
+	// 根据是否有自定义无 Pattern 规则决定审查范围:
+	// - 无: AI 只用来增强已有匹配，审查前 3 个有问题的文件即可（快速）
+	// - 有: 自定义规则需要 AI 语义分析，扩大到前 10 个文件（更智能）
+	maxFilesToReview := 3
 	if customOnlyRules > 0 {
-		// 自定义规则（无 Pattern）需要 AI 语义分析，扩大审查范围
-		maxFilesToReview = 5
+		maxFilesToReview = 10
 		log.Printf("[AI SCAN] Detected %d custom rules without pattern, expanding AI review to %d files", customOnlyRules, maxFilesToReview)
 	}
 

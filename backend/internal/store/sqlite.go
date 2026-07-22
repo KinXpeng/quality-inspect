@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +23,14 @@ type Store struct {
 }
 
 // NewStore opens or creates the SQLite database at the given path.
+// If the DB file does not exist and a template file (qcheck.db.template) exists
+// in the same directory, the template is copied as the starting point so users
+// cloning the repo get a pre-initialized database schema.
 func NewStore(dbPath string) (*Store, error) {
+	if err := ensureDBFromTemplate(dbPath); err != nil {
+		return nil, fmt.Errorf("prepare db: %w", err)
+	}
+
 	db, err := sql.Open("sqlite", dbPath+"?_journal=WAL&_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -36,6 +46,41 @@ func NewStore(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	return s, nil
+}
+
+// ensureDBFromTemplate copies qcheck.db.template → qcheck.db if the latter
+// doesn't exist. This allows shipping an empty schema in git so first-time
+// users don't have to run any setup.
+func ensureDBFromTemplate(dbPath string) error {
+	if _, err := os.Stat(dbPath); err == nil {
+		return nil // already exists, nothing to do
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	dir := filepath.Dir(dbPath)
+	templatePath := filepath.Join(dir, "qcheck.db.template")
+	if _, err := os.Stat(templatePath); err != nil {
+		// No template available — sql.Open will create an empty db and migrate() adds schema.
+		return nil
+	}
+
+	src, err := os.Open(templatePath)
+	if err != nil {
+		return fmt.Errorf("open template: %w", err)
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(dbPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("create db: %w", err)
+	}
+	defer dst.Close()
+
+	if _, err := io.Copy(dst, src); err != nil {
+		return fmt.Errorf("copy template: %w", err)
+	}
+	return nil
 }
 
 // Close closes the database.
@@ -240,6 +285,15 @@ func (s *Store) DeleteAllCustomRules() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`DELETE FROM rules WHERE source != 'builtin'`)
+	return err
+}
+
+// DeleteCustomRulesByDoc deletes all custom rules from a specific source document.
+// Used when re-uploading an MD document to replace its old rules.
+func (s *Store) DeleteCustomRulesByDoc(sourceDoc string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM rules WHERE source != 'builtin' AND source_doc = ?`, sourceDoc)
 	return err
 }
 

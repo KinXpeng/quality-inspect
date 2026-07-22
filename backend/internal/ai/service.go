@@ -398,51 +398,65 @@ func truncate(s string, n int) string {
 
 // buildRuleOptimizerPrompt constructs the prompt for AI rule optimization
 func buildRuleOptimizerPrompt(mdContent string, docName string) string {
-	return fmt.Sprintf(`Extract structured detection rules from this rule documentation.
+	return fmt.Sprintf(`从以下规则文档中提取结构化的代码质量检查规则。
 
-Document: %s
+文档: %s
 
-Content:
+内容:
 """
 %s
 """
 
-Output a JSON object with this structure. Respond with ONLY the JSON, no markdown code blocks, no extra text:
+输出一个 JSON 对象。只输出 JSON,不要 markdown 代码块,不要任何额外文字:
 
 {
   "violations": [
     {
       "ruleId": "CUSTOM-001",
-      "ruleName": "short rule name",
+      "ruleName": "规则的标题（必须使用文档中原本的标题）",
       "line": 0,
       "severity": "warning",
-      "message": "clear description of what the rule checks",
-      "suggestion": "how to fix violations",
+      "message": "清晰地描述这条规则检查什么",
+      "suggestion": "如何修复违规",
       "confidence": 0.9,
-      "code": "example of code that would violate this rule",
-      "pattern": "regex pattern to detect violations"
+      "code": "违反此规则的代码示例",
+      "pattern": "用于快速定位违规代码的正则表达式"
     }
   ]
 }
 
-IMPORTANT instructions:
-- Each violation corresponds to ONE rule extracted from the doc
-- ruleId format: "CUSTOM-001", "CUSTOM-002", ... (start at 001)
-- severity: "error" for bugs/security, "warning" for style, "info" for hints
+重要说明:
+- 每个 violation 对应文档中的一条规则
+- ruleId 格式: "CUSTOM-001", "CUSTOM-002", ... (从 001 开始)
+- severity: "error" 用于 bug/安全, "warning" 用于风格, "info" 用于提示
 
-- CRITICAL — "pattern" field requirements:
-  - You MUST generate a JavaScript-compatible REGEX pattern for every rule
-  - The pattern is used for fast pre-filtering during scans
-  - Patterns should match the violating code, not the corrected version
-  - For naming-style rules, match the BAD naming (e.g., snake_case for a camelCase rule)
-  - For style rules, match the specific anti-pattern tokens (e.g., "function \w+\s*\(" for a "no function declaration" rule)
-  - For comment rules, match missing/incorrect comment markers
-  - Use \b for word boundaries, escape special chars properly
-  - If you cannot generate a precise pattern, provide a permissive one that matches the relevant code area (better to over-match than miss)
+- **关键 - ruleName 字段命名规范**:
+  - **必须使用文档中该规则原本的标题**（保持原文语言,中文规则就用中文标题,英文规则就用英文标题）
+  - **不要翻译**、**不要简化**、**不要用英文 kebab-case 替代**
+  - 例如文档写的是 "1.1 方法定义必须使用 const 箭头函数",ruleName 应该是 "1.1 方法定义必须使用 const 箭头函数" 或 "方法定义必须使用 const 箭头函数"
+  - 如果文档是中文的,ruleName、message、suggestion、code 注释都必须用中文
+  - 如果文档是英文的,则用英文
 
-- The "code" field is OPTIONAL — omit it if the example would be very long
-- You MUST return valid, complete JSON. Do NOT truncate the output. If needed, reduce the number of rules or shorten descriptions instead of producing incomplete JSON.
-- Do NOT wrap the output in markdown code blocks.
+- **关键 - message 字段**:
+  - 用中文(如果文档是中文)清晰描述规则内容
+  - 描述应该让开发者一眼明白问题是什么
+
+- **关键 - suggestion 字段**:
+  - 用中文给出具体的修复建议
+  - 最好附带正确做法的代码示例
+
+- **关键 - pattern 字段** (正则):
+  - 必须为每条规则生成 JavaScript 兼容的 REGEX 模式
+  - pattern 用于快速预筛违规代码
+  - 应该匹配违规代码,不是正确代码
+  - 对于命名规范类规则,匹配错误的命名(如 snake_case 用于 camelCase 规则)
+  - 对于风格规则,匹配具体的反模式标记(如 "function \w+\s*\(" 用于 "禁止 function 声明" 规则)
+  - 使用 \b 单词边界,正确转义特殊字符
+  - 如果无法生成精确 pattern,提供一个宽松的 pattern 匹配相关代码区域(宁可过度匹配也不要漏掉)
+
+- "code" 字段可选,如果示例太长可以省略
+- 必须返回有效、完整的 JSON。不要截断输出。如果需要,减少规则数量或缩短描述。
+- 不要用 markdown 代码块包裹输出。
 `, docName, mdContent)
 }
 
@@ -837,62 +851,77 @@ func extractViolationsFallback(raw string) []aiViolation {
 }
 
 // buildAnalysisPrompt constructs the prompt for AI code analysis
+// buildAnalysisPrompt constructs the prompt for AI code analysis.
+// Uses Chinese to ask for clear, detailed explanations.
 func buildAnalysisPrompt(filePath string, language string, code string, rules []models.CheckRule) string {
 	var buf strings.Builder
 
-	buf.WriteString("Analyze the following code file for quality issues.\n\n")
-	buf.WriteString(fmt.Sprintf("File: %s\n", filePath))
+	buf.WriteString("你是一位资深的代码质量审查工程师。请仔细阅读以下代码文件，依据给出的规则检查违规情况。\n\n")
+	buf.WriteString(fmt.Sprintf("文件: %s\n", filePath))
 	if language != "" {
-		buf.WriteString(fmt.Sprintf("Language: %s\n", language))
+		buf.WriteString(fmt.Sprintf("语言: %s\n", language))
 	}
-	buf.WriteString("\n## Rules to Check\n\n")
+	buf.WriteString("\n## 待检查的规则\n\n")
+	buf.WriteString("以下是本次扫描要检查的所有规则（按规则 ID 列出）：\n\n")
 
 	for _, rule := range rules {
-		buf.WriteString(fmt.Sprintf("### %s (severity: %s)\n", rule.Name, rule.Severity))
+		buf.WriteString(fmt.Sprintf("### [%s] %s (严重度: %s)\n", rule.ID, rule.Name, rule.Severity))
 		if rule.Description != "" {
-			buf.WriteString(fmt.Sprintf("- Description: %s\n", rule.Description))
+			buf.WriteString(fmt.Sprintf("- 规则说明: %s\n", rule.Description))
 		}
 		if rule.Suggestion != "" {
-			buf.WriteString(fmt.Sprintf("- Suggestion: %s\n", rule.Suggestion))
+			buf.WriteString(fmt.Sprintf("- 修复建议: %s\n", rule.Suggestion))
 		}
 		if rule.BadExample != "" {
-			buf.WriteString(fmt.Sprintf("- Bad example: %s\n", rule.BadExample))
+			buf.WriteString(fmt.Sprintf("- 违规示例: %s\n", rule.BadExample))
 		}
 		if rule.GoodExample != "" {
-			buf.WriteString(fmt.Sprintf("- Good example: %s\n", rule.GoodExample))
+			buf.WriteString(fmt.Sprintf("- 正确示例: %s\n", rule.GoodExample))
 		}
 		if rule.Pattern != "" {
-			buf.WriteString(fmt.Sprintf("- Pattern hint: %s\n", rule.Pattern))
+			buf.WriteString(fmt.Sprintf("- 正则模式提示: %s\n", rule.Pattern))
 		}
-		buf.WriteString(fmt.Sprintf("- Rule ID (for response): %s\n\n", rule.ID))
+		buf.WriteString("\n")
 	}
 
-	buf.WriteString("## Code\n\n")
+	buf.WriteString("## 待检查的代码\n\n")
 	buf.WriteString(fmt.Sprintf("```%s\n", safeLanguage(language)))
 	buf.WriteString(code)
 	buf.WriteString("\n```\n\n")
 
-	buf.WriteString(`Return ONLY a JSON object with this exact structure (no markdown, no explanation):
+	buf.WriteString(`## 审查要求
+
+1. **逐条对照检查**：对上面列出的每条规则，仔细检查代码中是否存在违反
+2. **只报告真实违规**：只报告你在代码中能实际看到的违规，不要猜测
+3. **完整理解上下文**：不要被代码表面模式迷惑，要理解其语义和上下文
+4. **可执行的具体建议**：每个违规必须给出具体可执行的修复建议
+5. **行号必须准确**：line 字段必须是代码中违规所在行的实际行号
+
+## 输出格式
+
+只输出 JSON，不要任何 markdown 包装或解释文字：
+
 {
   "violations": [
     {
-      "ruleId": "MD-001",
-      "line": 42,
-      "severity": "error",
-      "message": "Specific description of the violation found",
-      "suggestion": "How to fix the issue",
+      "ruleId": "对应规则的 ID（必须从上面的规则列表中选取）",
+      "line": 违规所在行号（从 1 开始）,
+      "severity": "error|warning|info|hint（根据规则严重度）",
+      "message": "中文清晰描述：明确指出这条违规是什么、为什么是违规",
+      "suggestion": "中文具体修复建议：开发者可以直接照着改，最好附上正确代码示例",
       "confidence": 0.95,
-      "code": "the violating code line"
+      "code": "违规的那行代码原文（用于前端展示）"
     }
   ]
 }
 
-Rules for analysis:
-1. Only report REAL violations you can see in the code
-2. Do NOT report a violation unless you are confident it exists in the provided code
-3. For each rule, check if the code violates it — if not, do not include it in violations
-4. Be specific about line numbers and code snippets
-5. Confidence should be 0.0-1.0: 0.9+ for clear violations, 0.5-0.8 for possible issues
+## 注意事项
+
+- **message 字段必须用中文**，清晰说明"这条规则是什么"+"代码哪里违反了"
+- **suggestion 字段必须用中文**，给出可操作的修复步骤，最好附正确代码示例
+- **confidence 字段**: 0.9+ 表示明确违规，0.5-0.8 表示可能违规
+- 如果代码完全符合所有规则，输出空数组: {"violations": []}
+- 不要包含任何代码中没有的违规，不要重复报告同一违规
 `)
 
 	return buf.String()

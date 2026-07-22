@@ -65,7 +65,8 @@ export default function ScannerPage() {
   const [collapsedCats, setCollapsedCats] = useState<Set<string>>(new Set())
   const [selectedProfileId, setSelectedProfileId] = useState('')
   const [showConfirm, setShowConfirm] = useState(false)
-  const [useAI, setUseAI] = useState(false)
+  // AI 智能检测默认开启 — 用 AI 验证和增强正则结果，避免生硬匹配
+  const [useAI, setUseAI] = useState(true)
 
   useEffect(() => {
     loadProfiles()
