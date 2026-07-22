@@ -107,6 +107,7 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/rules/custom", r.handleCustomRules)
 	r.mux.HandleFunc("/api/rules/custom/", r.handleCustomRuleByID)
 	r.mux.HandleFunc("/api/rules/update", r.handleUpdateRule)
+	r.mux.HandleFunc("/api/rules/regenerate-patterns", r.handleRegeneratePatterns)
 	r.mux.HandleFunc("/api/config/ai", r.handleAIConfig)
 	r.mux.HandleFunc("/api/config/ai/test", r.handleAIConfigTest)
 	r.mux.HandleFunc("/api/config/ai/models", r.handleAIConfigModels)
@@ -330,7 +331,18 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 			severity = models.SeverityInfo
 		}
 
-		pattern := inferPattern(v.Message + v.Code)
+		// Pattern 优先使用 AI 生成的，没有时用 inferPattern 兜底
+		pattern := strings.TrimSpace(v.Pattern)
+		if pattern == "" {
+			pattern = inferPattern(v.Message + v.Code)
+		}
+		// 验证 Pattern 是否能编译，避免保存无效正则
+		if pattern != "" {
+			if _, err := regexpCompileCheck(pattern); err != nil {
+				log.Printf("[Router] AI 生成的 pattern 无效 (%s): %v, fallback to inferPattern", ruleID, err)
+				pattern = inferPattern(v.Message + v.Code)
+			}
+		}
 
 		ruleName := v.RuleName
 		if ruleName == "" && v.Message != "" {
@@ -373,25 +385,67 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 	})
 }
 
+// inferPattern tries to infer a regex pattern from rule description text.
 func inferPattern(text string) string {
 	text = strings.ToLower(strings.TrimSpace(text))
 	if text == "" {
 		return ""
 	}
 	patterns := map[string]string{
-		"console.log":     `console\.(log|warn|error|debug|info)\s*\(`,
-		"console":         `console\.(log|warn|error|debug|info)\s*\(`,
+		// Console / Debug
+		"console.log":     `console\.(log|warn|error|debug|info|dir|table|trace)\s*\(`,
+		"console":         `console\.(log|warn|error|debug|info|dir|table|trace)\s*\(`,
+		// Variables
 		"var ":            `\bvar\s+\w+\s*=`,
-		"todo":            `(?i)\bTODO\b(?-i)`,
-		"fixme":           `(?i)\bFIXME\b(?-i)`,
+		"let ":            `\blet\s+\w+\s*=`,
+		"const ":          `\bconst\s+\w+\s*=`,
+		// Comments / Markers
+		"todo":            `(?i)\bTODO\b`,
+		"fixme":           `(?i)\bFIXME\b`,
+		"hack":            `(?i)\bHACK\b`,
+		"xxx":             `(?i)\bXXX\b`,
+		// Dangerous APIs
 		"debugger":        `\bdebugger\b`,
-		"settimeout":      `setTimeout\s*\(`,
 		"eval":            `\beval\s*\(`,
 		"innerhtml":       `\.innerHTML\s*=`,
-		"password":        `(?i)(password|apiKey|secret|token)\w*\s*[:=]\s*['"][^'"]+['"]`,
-		"hardcode":        `(?i)(password|apiKey|secret|token)\w*\s*[:=]\s*['"][^'"]+['"]`,
-		"alert":           `\balert\s*\(`,
 		"document.write":  `document\.write\s*\(`,
+		"settimeout":      `setTimeout\s*\(`,
+		"setinterval":     `setInterval\s*\(`,
+		"alert":           `\balert\s*\(`,
+		"confirm":         `\bconfirm\s*\(`,
+		"prompt":          `\bprompt\s*\(`,
+		// Security
+		"password":        `(?i)(password|api[_-]?key|secret|token|auth)\w*\s*[:=]\s*['"""][^'"""]+['"""]`,
+		"hardcode":        `(?i)(password|api[_-]?key|secret|token|auth)\w*\s*[:=]\s*['"""][^'"""]+['"""]`,
+		"http://":         `http://(?!localhost|127\.0\.0\.1)`,
+		"innerhtml +":     `\.innerHTML\s*\+?\s*=`,
+		// React / Vue
+		"dangerouslysetinnerhtml": `dangerouslySetInnerHTML`,
+		"v-html":          `v-html\s*=`,
+		"ref":             `\bref\s*\(`,
+		"useeffect":       `\buseEffect\s*\(`,
+		"usestate":        `\buseState\s*\(`,
+		// Performance
+		"for loop":        `\bfor\s*\(`,
+		"while loop":      `\bwhile\s*\(`,
+		"foreach":         `\.forEach\s*\(`,
+		"map ":            `\.map\s*\(`,
+		// DOM
+		"getelementbyid":  `getElementById\s*\(`,
+		"queryselector":   `querySelector\s*\(`,
+		"addeventlistener": `addEventListener\s*\(`,
+		"removeevent":     `removeEventListener\s*\(`,
+		// CSS
+		"!important":      `!important`,
+		"px":              `:\s*\d+px`,
+		// Functions
+		"function":        `\bfunction\s*\w+\s*\(`,
+		"arrow function":  `=>`,
+		// Async
+		"async":           `\basync\b`,
+		"await":           `\bawait\b`,
+		// Deprecated
+		"deprecated":      `(?i)@deprecated|deprecated`,
 	}
 	for keyword, re := range patterns {
 		if strings.Contains(text, keyword) {
@@ -401,7 +455,12 @@ func inferPattern(text string) string {
 	return ""
 }
 
-// GET /api/rules/custom — 获取所有自定义规则
+// regexpCompileCheck validates a regex pattern by attempting to compile it.
+// Returns nil on success, or the compile error.
+func regexpCompileCheck(pattern string) (*regexp.Regexp, error) {
+	return regexp.Compile(pattern)
+}
+
 // DELETE /api/rules/custom — 删除所有自定义规则
 func (r *Router) handleCustomRules(w http.ResponseWriter, req *http.Request) {
 	switch req.Method {
@@ -457,6 +516,93 @@ func (r *Router) handleCustomRuleByID(w http.ResponseWriter, req *http.Request) 
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 	}
+}
+
+// POST /api/rules/regenerate-patterns — 调用 AI 为所有空 Pattern 的自定义规则生成 Pattern
+func (r *Router) handleRegeneratePatterns(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	// 加载 AI 配置
+	aiCfg, err := r.store.GetAnyValidProviderConfig()
+	if err != nil || aiCfg == nil || aiCfg.APIKey == "" {
+		aiCfg, err = r.store.GetAIConfig()
+		if err != nil || aiCfg == nil || aiCfg.APIKey == "" {
+			writeError(w, http.StatusBadRequest, "AI 配置未完成，请先在设置页面配置 AI 模型")
+			return
+		}
+	}
+	if aiCfg.Endpoint == "" {
+		switch aiCfg.Provider {
+		case "deepseek":
+			aiCfg.Endpoint = "https://api.deepseek.com"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "deepseek-v4-flash"
+			}
+		case "glm":
+			aiCfg.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "glm-4-flash"
+			}
+		case "openai":
+			aiCfg.Endpoint = "https://api.openai.com/v1"
+			if aiCfg.Model == "" {
+				aiCfg.Model = "gpt-4o-mini"
+			}
+		}
+	}
+
+	// 找出所有 Pattern 为空的自定义规则
+	customRules, err := r.store.GetCustomRules()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load custom rules: "+err.Error())
+		return
+	}
+
+	var empty []models.CheckRule
+	for _, rule := range customRules {
+		if strings.TrimSpace(rule.Pattern) == "" {
+			empty = append(empty, rule)
+		}
+	}
+	if len(empty) == 0 {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"updated": 0,
+			"total":   0,
+			"message": "所有自定义规则都已有 Pattern，无需重新生成",
+		})
+		return
+	}
+
+	aiSvc := ai.NewService(*aiCfg)
+	patternMap, genErr := aiSvc.GeneratePatternsForRules(empty)
+	if genErr != nil {
+		writeError(w, http.StatusBadGateway, "AI 生成 Pattern 失败: "+genErr.Error())
+		return
+	}
+
+	// 更新规则
+	updated := 0
+	for i := range empty {
+		if p, ok := patternMap[empty[i].ID]; ok {
+			empty[i].Pattern = p
+			updated++
+		}
+	}
+	if updated > 0 {
+		if err := r.store.SaveCustomRules(empty); err != nil {
+			writeError(w, http.StatusInternalServerError, "保存规则失败: "+err.Error())
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"updated":  updated,
+		"total":    len(empty),
+		"patterns": patternMap,
+	})
 }
 
 // PUT /api/rules/update
@@ -1644,13 +1790,16 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 		for _, id := range scanReq.RuleIDs {
 			ruleIDSet[id] = true
 		}
+		// Don't filter by Pattern here — AI scan can use rules with empty patterns
+		// (semantic rules generated from MD docs) since the AI understands them
+		// directly. Regex-only filtering happens later in `filtered`.
 		for _, rule := range builtinRules {
-			if ruleIDSet[rule.ID] && rule.Pattern != "" {
+			if ruleIDSet[rule.ID] {
 				applicableRules = append(applicableRules, rule)
 			}
 		}
 		for _, rule := range customRules {
-			if ruleIDSet[rule.ID] && rule.Pattern != "" {
+			if ruleIDSet[rule.ID] {
 				applicableRules = append(applicableRules, rule)
 			}
 		}
@@ -1692,16 +1841,35 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 
 	log.Println("[AI SCAN] Regex scan done, issues:", len(allIssues))
 
-	// Phase 3: AI review — send the single worst file to AI for enhanced analysis
+	// Detect if any custom rules lack a Pattern (require AI semantic analysis).
+	// If so, we cannot rely on regex scan to find candidate files — we must
+	// expand the AI review to more files so custom rules can actually be applied.
+	customOnlyRules := 0
+	for _, rule := range applicableRules {
+		if rule.Pattern == "" {
+			customOnlyRules++
+		}
+	}
+	maxFilesToReview := 1
+	if customOnlyRules > 0 {
+		// 自定义规则（无 Pattern）需要 AI 语义分析，扩大审查范围
+		maxFilesToReview = 5
+		log.Printf("[AI SCAN] Detected %d custom rules without pattern, expanding AI review to %d files", customOnlyRules, maxFilesToReview)
+	}
+
+	// Phase 3: AI review — for each candidate file, ask AI to re-analyze
+	// against ALL applicable rules (including custom rules without patterns).
 	aiIssues := make([]models.ScanIssue, 0)
 	reviewedFiles := 0
 	issueOffset := len(allIssues)
 
 	for _, fr := range fileReports {
-		if fr.IssuesFound == 0 {
+		// Skip files with no issues only if we're not relying on AI for custom rules.
+		// When custom rules exist, every scanned file is a potential AI candidate.
+		if customOnlyRules == 0 && fr.IssuesFound == 0 {
 			continue
 		}
-		if reviewedFiles >= 1 {
+		if reviewedFiles >= maxFilesToReview {
 			break
 		}
 		reviewedFiles++
@@ -1719,10 +1887,10 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 
 		lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
 
-		log.Println("[AI SCAN] AI reviewing file:", fr.Path, "issues:", fr.IssuesFound, "bytes sent:", len(code))
+		log.Println("[AI SCAN] AI reviewing file:", fr.Path, "regex_issues:", fr.IssuesFound, "bytes sent:", len(code))
 
-		// AI reviews the file (with 60s timeout via http client)
-		violations, err := aiSvc.AnalyzeWithRules(fr.Path, lang, code, filtered, 300)
+		// AI reviews the file with ALL applicable rules (including custom rules without patterns)
+		violations, err := aiSvc.AnalyzeWithRules(fr.Path, lang, code, applicableRules, 300)
 		if err != nil {
 			log.Println("[AI SCAN] AI review FAILED for", fr.Path, ":", err)
 			fr.Error = fmt.Sprintf("AI 分析跳过: %v", err)

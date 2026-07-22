@@ -8,3 +8,19 @@ frontend/node_modules/
 *.log
 .DS_Store
 Thumbs.db
+
+# === User data and private configuration ===
+# 本地数据库 — 包含用户的 AI key、规则、扫描历史等隐私数据
+# 新用户首次运行时会自动创建
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Legacy AI / rule config files (kept for historical reference; new code uses SQLite)
+ai-config.json
+custom-rules.json
+
+# Local scan output and logs
+scan-history/
+*.scan-cache.json

@@ -1,0 +1,28 @@
+# Go build artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+qcheck-server
+qcheck-server.exe
+qcheck
+qcheck.exe
+
+# Local SQLite database (user data)
+qcheck.db
+qcheck.db-journal
+qcheck.db-wal
+qcheck.db-shm
+
+# Go test/coverage
+*.coverprofile
+coverage.txt
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo

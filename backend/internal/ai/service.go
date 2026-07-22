@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -43,7 +44,11 @@ type chatRequest struct {
 
 type chatResponse struct {
 	Choices []struct {
-		Message chatMessage `json:"message"`
+		Message struct {
+			Role             string `json:"role"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+		} `json:"message"`
 	} `json:"choices"`
 }
 
@@ -56,6 +61,7 @@ type aiViolation struct {
 	Suggestion string  `json:"suggestion"`
 	Confidence float64 `json:"confidence"`
 	Code       string  `json:"code,omitempty"`
+	Pattern    string  `json:"pattern,omitempty"`
 }
 
 type aiResult struct {
@@ -115,6 +121,230 @@ If the code follows a rule correctly, do not report it.`,
 // GetConfig returns the current config
 func (s *Service) GetConfig() models.AIConfig {
 	return s.config
+}
+
+// CallAPI is a public wrapper for the internal callAPI method.
+// Returns the raw response body string from the AI provider.
+func (s *Service) CallAPI(req chatRequest) (string, error) {
+	return s.callAPI(req)
+}
+
+// extractJSONArray extracts the first balanced JSON array from a string.
+func extractJSONArray(s string) string {
+	start := strings.Index(s, "[")
+	if start < 0 {
+		return ""
+	}
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(s); i++ {
+		ch := s[i]
+		switch ch {
+		case '\\':
+			if inString {
+				escaped = !escaped
+			}
+		case '"':
+			if !escaped {
+				inString = !inString
+			}
+			escaped = false
+		case '[':
+			if !inString {
+				depth++
+			}
+			escaped = false
+		case ']':
+			if !inString {
+				depth--
+				if depth == 0 {
+					return s[start : i+1]
+				}
+			}
+			escaped = false
+		default:
+			escaped = false
+		}
+	}
+	return s[start:]
+}
+
+// parsePatternsArray parses a JSON array of {id, pattern} from AI output,
+// with multiple layers of tolerance: balanced bracket detection, repair, fallback.
+func parsePatternsArray(raw string, target *[]struct {
+	ID      string `json:"id"`
+	Pattern string `json:"pattern"`
+}) error {
+	// 1. Try to extract the first balanced JSON array
+	jsonStr := extractJSONArray(raw)
+	if jsonStr == "" {
+		return fmt.Errorf("no JSON array found in response (raw len=%d)", len(raw))
+	}
+
+	// 2. Direct parse
+	if err := json.Unmarshal([]byte(jsonStr), target); err == nil {
+		return nil
+	} else {
+		log.Printf("[AI] parsePatternsArray direct parse failed: %v", err)
+	}
+
+	// 3. Try repair (close truncated brackets/strings)
+	repaired := tryRepairJSON(jsonStr)
+	if err := json.Unmarshal([]byte(repaired), target); err == nil {
+		log.Printf("[AI] parsePatternsArray repaired and parsed")
+		return nil
+	}
+
+	// 4. Fallback: extract individual {id, pattern} objects
+	type pair struct {
+		ID      string `json:"id"`
+		Pattern string `json:"pattern"`
+	}
+	var pairs []pair
+	objStart := strings.Index(jsonStr, "{")
+	for objStart >= 0 {
+		objEnd := findBalancedBrace(jsonStr[objStart:])
+		if objEnd < 0 {
+			break
+		}
+		objStr := jsonStr[objStart : objStart+objEnd+1]
+		var p pair
+		if err := json.Unmarshal([]byte(objStr), &p); err == nil && p.ID != "" {
+			pairs = append(pairs, p)
+		}
+		next := strings.Index(jsonStr[objStart+objEnd+1:], "{")
+		if next < 0 {
+			break
+		}
+		objStart = objStart + objEnd + 1 + next
+	}
+	if len(pairs) > 0 {
+		for _, p := range pairs {
+			*target = append(*target, struct {
+				ID      string `json:"id"`
+				Pattern string `json:"pattern"`
+			}{ID: p.ID, Pattern: p.Pattern})
+		}
+		log.Printf("[AI] parsePatternsArray fallback: %d patterns", len(pairs))
+		return nil
+	}
+
+	return fmt.Errorf("unable to parse patterns array after all attempts")
+}
+
+// GeneratePatternsForRules asks AI to generate regex patterns for given rules
+// (typically used to fill in empty patterns for MD-derived custom rules).
+// Returns a map of rule ID -> pattern string.
+func (s *Service) GeneratePatternsForRules(rules []models.CheckRule) (map[string]string, error) {
+	if len(rules) == 0 {
+		return map[string]string{}, nil
+	}
+
+	var buf strings.Builder
+	buf.WriteString("为以下代码质量检查规则生成对应的 JavaScript 兼容正则表达式（pattern），用于在扫描代码时快速定位违规代码行。\n\n")
+	buf.WriteString("要求：\n")
+	buf.WriteString("1. 匹配的是违规代码，不是正确代码\n")
+	buf.WriteString("2. 使用 \\b 单词边界，转义特殊字符\n")
+	buf.WriteString("3. 输出 JSON 数组，每条规则一个对象，包含 id 和 pattern 字段\n")
+	buf.WriteString("4. 只输出 JSON，不要任何其他文字\n\n")
+	buf.WriteString("规则列表：\n")
+	for i, r := range rules {
+		buf.WriteString(fmt.Sprintf("%d. ID: %s\n   名称: %s\n   描述: %s\n   违规示例: %s\n",
+			i+1, r.ID, r.Name, r.Message, r.BadExample))
+	}
+	buf.WriteString("\n输出格式：\n[{\"id\": \"CUSTOM-001\", \"pattern\": \"...\"}, ...]\n")
+
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{Role: "system", Content: "You are a code quality expert. Generate precise regex patterns for the given rules. Output ONLY valid JSON array."},
+			{Role: "user", Content: buf.String()},
+		},
+		MaxTokens: 4000,
+	}
+
+	raw, err := s.callAPI(req)
+	if err != nil {
+		return nil, fmt.Errorf("AI 调用失败: %w", err)
+	}
+
+	var patterns []struct {
+		ID      string `json:"id"`
+		Pattern string `json:"pattern"`
+	}
+	if err := parsePatternsArray(raw, &patterns); err != nil {
+		return nil, fmt.Errorf("解析 AI 返回的 pattern 失败: %w", err)
+	}
+
+	result := make(map[string]string)
+	for _, p := range patterns {
+		if _, err := regexp.Compile(p.Pattern); err == nil {
+			result[p.ID] = p.Pattern
+		} else {
+			log.Printf("[AI] 生成的 pattern 编译失败: id=%s err=%v", p.ID, err)
+		}
+	}
+	// 对于 AI 没有返回或编译失败的 pattern，使用 inferPattern 兜底
+	for _, r := range rules {
+		if _, ok := result[r.ID]; ok {
+			continue
+		}
+		if fb := inferPatternFallback(r.Message + r.BadExample); fb != "" {
+			result[r.ID] = fb
+			log.Printf("[AI] pattern 兜底: id=%s pattern=%s", r.ID, fb)
+		}
+	}
+	return result, nil
+}
+
+// inferPatternFallback tries a simple keyword-based pattern inference.
+// Used as a last-resort fallback when AI generates invalid patterns.
+func inferPatternFallback(text string) string {
+	t := strings.ToLower(text)
+	if t == "" {
+		return ""
+	}
+	// Common safe patterns that work in Go's regexp engine
+	checks := []struct {
+		keyword string
+		pattern string
+	}{
+		{"function", `\bfunction\s+\w+\s*\(`},
+		{"const",    `\bconst\s+\w+\s*=`},
+		{"let",      `\blet\s+\w+\s*=`},
+		{"var",      `\bvar\s+\w+\s*=`},
+		{"class",    `\bclass\s+\w+`},
+		{"arrow",    `=>`},
+		{"async",    `\basync\s+\w+\s*\(`},
+		{"await",    `\bawait\s+`},
+		{"debugger", `\bdebugger\b`},
+		{"eval",     `\beval\s*\(`},
+		{"alert",    `\balert\s*\(`},
+		{"console",  `console\.(log|warn|error|debug|info)\s*\(`},
+		{"innerhtml", `\.innerHTML\s*=`},
+		{"todo",     `(?i)\bTODO\b`},
+		{"fixme",    `(?i)\bFIXME\b`},
+		{"deprecated", `(?i)@deprecated`},
+		{"handle",   `\bon[A-Z]\w+\s*=\s*(?:\([^)]*\)\s*=>|function)`},
+		{"onclick",  `\bon[A-Z]\w+\s*=\s*(?:\([^)]*\)\s*=>|function)`},
+		{"isloading", `\b(?:loading|submitting|pending|disabled)\b`},
+		{"boolean",  `\b(?:is|has|should)\w+\s*=`},
+		{"camel",    `\b\w+_\w+\s*=`},
+		{"snake",    `\b[a-z]+(?:_[a-z]+)+\b`},
+		{"upper",    `\bconst\s+[a-z]\w+\s*=`},
+		{"pascal",   `\bclass\s+[a-z]\w*\b`},
+		{"jsdoc",    `(?m)^\s*//[^/]`},
+		{"注释",      `(?m)^\s*//[^/ ]`},
+		{"命名",     `\b\w+\s*=`},
+		{"方法",     `\bfunction\s+\w+\s*\(`},
+	}
+	for _, c := range checks {
+		if strings.Contains(t, c.keyword) {
+			return c.pattern
+		}
+	}
+	return ""
 }
 
 // OptimizeRules sends raw MD documentation to AI and returns structured CheckRules
@@ -189,7 +419,8 @@ Output a JSON object with this structure. Respond with ONLY the JSON, no markdow
       "message": "clear description of what the rule checks",
       "suggestion": "how to fix violations",
       "confidence": 0.9,
-      "code": "example of code that would violate this rule"
+      "code": "example of code that would violate this rule",
+      "pattern": "regex pattern to detect violations"
     }
   ]
 }
@@ -198,8 +429,17 @@ IMPORTANT instructions:
 - Each violation corresponds to ONE rule extracted from the doc
 - ruleId format: "CUSTOM-001", "CUSTOM-002", ... (start at 001)
 - severity: "error" for bugs/security, "warning" for style, "info" for hints
-- If the doc describes many rules, extract the most important ones (up to 10)
-- If the output would be too long, prioritize the most critical rules and keep descriptions concise
+
+- CRITICAL — "pattern" field requirements:
+  - You MUST generate a JavaScript-compatible REGEX pattern for every rule
+  - The pattern is used for fast pre-filtering during scans
+  - Patterns should match the violating code, not the corrected version
+  - For naming-style rules, match the BAD naming (e.g., snake_case for a camelCase rule)
+  - For style rules, match the specific anti-pattern tokens (e.g., "function \w+\s*\(" for a "no function declaration" rule)
+  - For comment rules, match missing/incorrect comment markers
+  - Use \b for word boundaries, escape special chars properly
+  - If you cannot generate a precise pattern, provide a permissive one that matches the relevant code area (better to over-match than miss)
+
 - The "code" field is OPTIONAL — omit it if the example would be very long
 - You MUST return valid, complete JSON. Do NOT truncate the output. If needed, reduce the number of rules or shorten descriptions instead of producing incomplete JSON.
 - Do NOT wrap the output in markdown code blocks.
@@ -327,13 +567,24 @@ func (s *Service) callAPI(req chatRequest) (string, error) {
 		return "", fmt.Errorf("empty response from AI")
 	}
 
-	return chatResp.Choices[0].Message.Content, nil
+	content := chatResp.Choices[0].Message.Content
+	// Some reasoning models (e.g. deepseek-v4-flash) emit a separate reasoning_content
+	// field. If the visible content is empty but reasoning exists, surface the reasoning
+	// so callers still get a parseable response.
+	if strings.TrimSpace(content) == "" && strings.TrimSpace(chatResp.Choices[0].Message.ReasoningContent) != "" {
+		log.Printf("[AI] content empty; falling back to reasoning_content (len=%d)", len(chatResp.Choices[0].Message.ReasoningContent))
+		content = chatResp.Choices[0].Message.ReasoningContent
+	}
+	return content, nil
 }
 
 // extractStreamContent handles SSE streaming responses
 func extractStreamContent(body []byte) string {
 	var parts []string
+	var reasoningParts []string
 	scanner := bufio.NewScanner(bytes.NewReader(body))
+	// Increase buffer size to 10MB to handle very long single lines (e.g. full JSON in one chunk)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "data: ") {
@@ -344,18 +595,36 @@ func extractStreamContent(body []byte) string {
 			var streamChunk struct {
 				Choices []struct {
 					Delta struct {
-						Content string `json:"content"`
+						Content          string `json:"content"`
+						ReasoningContent string `json:"reasoning_content"`
 					} `json:"delta"`
+					Message struct {
+						Content          string `json:"content"`
+						ReasoningContent string `json:"reasoning_content"`
+					} `json:"message"`
 				} `json:"choices"`
 			}
 			if json.Unmarshal([]byte(content), &streamChunk) == nil {
 				for _, c := range streamChunk.Choices {
-					parts = append(parts, c.Delta.Content)
+					if c.Delta.Content != "" {
+						parts = append(parts, c.Delta.Content)
+					} else if c.Message.Content != "" {
+						parts = append(parts, c.Message.Content)
+					}
+					if c.Delta.ReasoningContent != "" {
+						reasoningParts = append(reasoningParts, c.Delta.ReasoningContent)
+					} else if c.Message.ReasoningContent != "" {
+						reasoningParts = append(reasoningParts, c.Message.ReasoningContent)
+					}
 				}
 			}
 		}
 	}
-	return strings.Join(parts, "")
+	joined := strings.Join(parts, "")
+	if strings.TrimSpace(joined) == "" {
+		return strings.Join(reasoningParts, "")
+	}
+	return joined
 }
 
 // parseAIResponse extracts JSON from AI response (may be wrapped in markdown).
