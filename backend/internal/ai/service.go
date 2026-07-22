@@ -138,7 +138,7 @@ func (s *Service) OptimizeRules(mdContent string, docName string) ([]aiViolation
 				Content: prompt,
 			},
 		},
-		MaxTokens: 2000,
+		MaxTokens: 8192,
 	}
 
 	log.Printf("[AI OPTIMIZE] start: doc=%s model=%s endpoint=%s md_len=%d", docName, s.config.Model, s.config.Endpoint, len(mdContent))
@@ -177,7 +177,7 @@ Content:
 %s
 """
 
-Output a JSON object with this structure (respond with ONLY the JSON, no markdown):
+Output a JSON object with this structure. Respond with ONLY the JSON, no markdown code blocks, no extra text:
 
 {
   "violations": [
@@ -194,12 +194,15 @@ Output a JSON object with this structure (respond with ONLY the JSON, no markdow
   ]
 }
 
-Guidelines:
+IMPORTANT instructions:
 - Each violation corresponds to ONE rule extracted from the doc
 - ruleId format: "CUSTOM-001", "CUSTOM-002", ... (start at 001)
 - severity: "error" for bugs/security, "warning" for style, "info" for hints
-- If doc is vague, infer sensible defaults
-- Return 1-10 rules total
+- If the doc describes many rules, extract the most important ones (up to 10)
+- If the output would be too long, prioritize the most critical rules and keep descriptions concise
+- The "code" field is OPTIONAL — omit it if the example would be very long
+- You MUST return valid, complete JSON. Do NOT truncate the output. If needed, reduce the number of rules or shorten descriptions instead of producing incomplete JSON.
+- Do NOT wrap the output in markdown code blocks.
 `, docName, mdContent)
 }
 
@@ -355,42 +358,213 @@ func extractStreamContent(body []byte) string {
 	return strings.Join(parts, "")
 }
 
-// parseAIResponse extracts JSON from AI response (may be wrapped in markdown)
+// parseAIResponse extracts JSON from AI response (may be wrapped in markdown).
+// It also attempts to repair truncated JSON by adding missing closing brackets.
 func parseAIResponse(raw string) ([]aiViolation, error) {
-	// 处理 AI 返回的 markdown 包裹：```json ... ``` 或 ``` ... ```
+	original := raw
+
+	// 1. Strip markdown code blocks if present
 	if idx := strings.Index(raw, "```"); idx >= 0 {
-		// 找第一个代码块
 		start := idx + 3
-		// 跳过语言标签（json、JSON 等）
 		if nl := strings.Index(raw[start:], "\n"); nl >= 0 {
 			start += nl + 1
-		} else {
-			start = idx + 3
 		}
-		// 找结束
 		if end := strings.Index(raw[start:], "```"); end >= 0 {
 			raw = raw[start : start+end]
+		} else {
+			// No closing ```, take everything after opening ```
+			raw = raw[start:]
 		}
 	}
 
-	// 提取 JSON 对象
-	if idx := strings.Index(raw, "{"); idx >= 0 {
-		raw = raw[idx:]
+	// 2. Extract the outermost JSON object boundaries
+	startIdx := strings.Index(raw, "{")
+	if startIdx < 0 {
+		return nil, fmt.Errorf("no JSON object found in AI response")
 	}
-	if idx := strings.LastIndex(raw, "}"); idx >= 0 {
-		raw = raw[:idx+1]
+	raw = raw[startIdx:]
+
+	endIdx := findBalancedBrace(raw)
+	if endIdx > 0 {
+		raw = raw[:endIdx+1]
 	}
 
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("empty AI response after extraction")
 	}
 
+	// 3. Try to parse as-is
 	var result aiResult
-	if err := json.Unmarshal([]byte(raw), &result); err != nil {
-		return nil, fmt.Errorf("parse AI response: %w\nraw (first 500): %s", err, raw[:min(len(raw), 500)])
+	if err := json.Unmarshal([]byte(raw), &result); err == nil {
+		return result.Violations, nil
 	}
 
-	return result.Violations, nil
+	// 4. Try to repair truncated JSON
+	repaired := tryRepairJSON(raw)
+	if repaired != raw {
+		if err := json.Unmarshal([]byte(repaired), &result); err == nil {
+			log.Printf("[AI] JSON repaired and parsed successfully")
+			return result.Violations, nil
+		}
+	}
+
+	// 5. Fallback: try to extract individual violation objects if the outer wrapper is broken
+	violations := extractViolationsFallback(raw)
+	if len(violations) > 0 {
+		log.Printf("[AI] fallback extraction: %d violations", len(violations))
+		return violations, nil
+	}
+
+	return nil, fmt.Errorf("parse AI response: invalid JSON (tried repair and fallback)\nraw (first 800): %s", truncate(original, 800))
+}
+
+// findBalancedBrace finds the index of the closing brace that balances the first opening brace.
+func findBalancedBrace(s string) int {
+	depth := 0
+	inString := false
+	escaped := false
+	for i, ch := range s {
+		switch ch {
+		case '\\':
+			if inString {
+				escaped = !escaped
+			}
+		case '"':
+			if !escaped {
+				inString = !inString
+			}
+			escaped = false
+		case '{':
+			if !inString {
+				depth++
+			}
+			escaped = false
+		case '}':
+			if !inString {
+				depth--
+				if depth == 0 {
+					return i
+				}
+			}
+			escaped = false
+		default:
+			escaped = false
+		}
+	}
+	return -1
+}
+
+// tryRepairJSON attempts to fix common truncation issues in AI-generated JSON.
+func tryRepairJSON(s string) string {
+	// Count unclosed braces, brackets, and strings
+	depthBrace := 0
+	depthBracket := 0
+	inString := false
+	escaped := false
+	lastNonSpace := len(s) - 1
+	for lastNonSpace >= 0 && (s[lastNonSpace] == ' ' || s[lastNonSpace] == '\n' || s[lastNonSpace] == '\t' || s[lastNonSpace] == '\r') {
+		lastNonSpace--
+	}
+
+	for i := 0; i <= lastNonSpace; i++ {
+		ch := s[i]
+		switch ch {
+		case '\\':
+			if inString {
+				escaped = !escaped
+			}
+		case '"':
+			if !escaped {
+				inString = !inString
+			}
+			escaped = false
+		case '{':
+			if !inString {
+				depthBrace++
+			}
+			escaped = false
+		case '}':
+			if !inString {
+				depthBrace--
+			}
+			escaped = false
+		case '[':
+			if !inString {
+				depthBracket++
+			}
+			escaped = false
+		case ']':
+			if !inString {
+				depthBracket--
+			}
+			escaped = false
+		default:
+			escaped = false
+		}
+	}
+
+	repaired := s[:lastNonSpace+1]
+
+	// Close unclosed objects/arrays
+	if inString {
+		repaired += `"`
+	}
+	for depthBracket > 0 {
+		repaired += `]`
+		depthBracket--
+	}
+	for depthBrace > 0 {
+		repaired += `}`
+		depthBrace--
+	}
+
+	// Trim trailing comma before closing braces/brackets
+	repaired = strings.TrimRight(repaired, ", \t\n\r")
+	// If we added closing chars, ensure no trailing comma before them
+	for strings.HasSuffix(repaired, ",}") || strings.HasSuffix(repaired, ",]") {
+		repaired = repaired[:len(repaired)-2] + repaired[len(repaired)-1:]
+	}
+
+	return repaired
+}
+
+// extractViolationsFallback tries to parse individual violation objects from a broken JSON response.
+func extractViolationsFallback(raw string) []aiViolation {
+	var violations []aiViolation
+	// Look for objects inside the "violations" array
+	start := strings.Index(raw, `"violations"`)
+	if start < 0 {
+		return nil
+	}
+	arrStart := strings.Index(raw[start:], "[")
+	if arrStart < 0 {
+		return nil
+	}
+	arrStart += start
+
+	// Try to find individual JSON objects using regex-like scanning
+	objStart := strings.Index(raw[arrStart:], "{")
+	for objStart >= 0 {
+		objStart += arrStart
+		objEnd := findBalancedBrace(raw[objStart:])
+		if objEnd < 0 {
+			break
+		}
+		objStr := raw[objStart : objStart+objEnd+1]
+		var v aiViolation
+		if err := json.Unmarshal([]byte(objStr), &v); err == nil {
+			if v.RuleID != "" {
+				violations = append(violations, v)
+			}
+		}
+		// Search for next object
+		next := strings.Index(raw[objStart+objEnd+1:], "{")
+		if next < 0 {
+			break
+		}
+		objStart = objStart + objEnd + 1 + next
+	}
+	return violations
 }
 
 // buildAnalysisPrompt constructs the prompt for AI code analysis
