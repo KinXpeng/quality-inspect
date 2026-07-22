@@ -104,7 +104,7 @@ func (s *Store) migrate() error {
 			suggestion  TEXT NOT NULL DEFAULT '',
 			bad_example TEXT NOT NULL DEFAULT '',
 			good_example TEXT NOT NULL DEFAULT '',
-			enabled     INTEGER NOT NULL DEFAULT 1,
+			enabled     INTEGER NOT NULL DEFAULT 0,
 			source      TEXT NOT NULL DEFAULT 'custom-md',
 			source_doc  TEXT NOT NULL DEFAULT '',
 			created_at  TEXT NOT NULL DEFAULT '',
@@ -134,6 +134,9 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration %q: %w", q, err)
 		}
 	}
+	// Keep default disabled: for existing DBs that already have DEFAULT 1,
+	// this ensures all newly inserted rules also default to disabled.
+	// (SQLite doesn't support ALTER TABLE ... ALTER COLUMN SET DEFAULT)
 	return nil
 }
 
@@ -183,6 +186,20 @@ func (s *Store) SeedBuiltinRules(rules []models.CheckRule) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// ResetAllRulesEnabled updates all rules to the given enabled state.
+// When called with false, all rules (builtin + custom) are set to disabled,
+// enforcing a "default off" policy so users must explicitly opt in.
+func (s *Store) ResetAllRulesEnabled(enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	val := 0
+	if enabled {
+		val = 1
+	}
+	_, err := s.db.Exec("UPDATE rules SET enabled = ?", val)
+	return err
 }
 
 // ----- Rule queries -----

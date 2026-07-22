@@ -98,10 +98,8 @@ func (e *Engine) CheckFile(basePath, filePath string, rules []models.CheckRule, 
 	issueCounter := issueOffset
 
 	for _, rule := range rules {
-		if !rule.Enabled {
-			result.RulesSkipped++
-			continue
-		}
+		// 注：rule.Enabled 的检查已由调用方（handleScan）做完了
+		// 这里不再二次过滤 — 调用方传进来的 rules 就是该跑的规则
 
 		// Check if rule applies to this file's extension
 		if !matchesFilePattern(ext, rule.Files) {

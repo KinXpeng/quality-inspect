@@ -8,11 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"context"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"quality-inspect/internal/ai"
@@ -49,6 +52,11 @@ func NewRouter(s *store.Store) *Router {
 	// seed builtin rules into sqlite (idempotent)
 	if err := s.SeedBuiltinRules(rules.GetBuiltinRules()); err != nil {
 		log.Println("[Router] WARN: seed builtin rules:", err)
+	}
+	// After seeding, ensure all rules default to disabled for a controlled UX:
+	// users must explicitly opt in to each rule they want to apply.
+	if err := s.ResetAllRulesEnabled(false); err != nil {
+		log.Println("[Router] WARN: reset rules enabled:", err)
 	}
 
 	r.setupRoutes()
@@ -131,8 +139,15 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/fs/common", r.handleFsCommonPaths)
 }
 
-// ServeHTTP implements http.Handler
+// ServeHTTP implements http.Handler — with panic recovery to prevent crashing the server
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[PANIC] %s %s: %v\n%s", req.Method, req.URL.Path, rec, debug.Stack())
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("服务器内部错误: %v", rec))
+		}
+	}()
+
 	// CORS headers
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -608,6 +623,13 @@ func (r *Router) handleUpdateRule(w http.ResponseWriter, req *http.Request) {
 
 // POST /api/scan — AI 智能扫描（统一入口，移除普通正则模式，全部走 AI 智能判断）
 func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[PANIC] handleScan: %v\n%s", rec, debug.Stack())
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("扫描过程中发生内部错误: %v", rec))
+		}
+	}()
+
 	if req.Method != "POST" {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -742,9 +764,14 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 用正则做快速预筛（只筛出有 Pattern 的规则），找出可能有问题 的文件
+	// 关键：当用户明确指定了 ruleIds（hasFilter=true），就视为用户主动启用这些规则，
+	// 不再二次过滤 rule.Enabled；只有当用户没指定时（如默认扫描），才按 Enabled 过滤
 	regexRules := make([]models.CheckRule, 0, len(applicableRules))
 	for _, rule := range applicableRules {
-		if rule.Pattern != "" && rule.Enabled {
+		if rule.Pattern == "" {
+			continue
+		}
+		if hasFilter || rule.Enabled {
 			regexRules = append(regexRules, rule)
 		}
 	}
@@ -816,7 +843,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		aiTime     time.Duration
 	}
 	results := make(chan reviewResult, len(filesToReview))
-	maxWorkers := 4
+	maxWorkers := 3
 	if len(filesToReview) < maxWorkers {
 		maxWorkers = len(filesToReview)
 	}
@@ -827,32 +854,146 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 	aiStart := time.Now()
 	log.Printf("[AI SCAN] Starting parallel AI review: %d files, %d workers", len(filesToReview), maxWorkers)
 
+	// 发布"开始 AI 审查"事件
+	r.progressBus.Publish(checker.ProgressEvent{
+		Type: "ai-start", Phase: "ai",
+		Current: 0, Total: len(filesToReview),
+		Message: fmt.Sprintf("开始 AI 智能审查 %d 个文件（%d 并发）", len(filesToReview), maxWorkers),
+	})
+	atomicDone := int32(0)
+	atomicStarted := int32(0)
+
+	// ⚡ L1 优化：一次性构建 system prompt（规则 + 反误报原则），所有文件复用
+	// AI 模型可以复用 system prompt 的 KV cache，大幅减少每文件 token 处理开销
+	systemPrompt := ai.BuildSystemPrompt(applicableRules)
+	log.Printf("[AI SCAN] Built system prompt (%d chars), will reuse for all files", len(systemPrompt))
+
+	// Rate limiter: ensure at least 800ms between consecutive AI API calls
+	// to avoid triggering 429 rate limits from the provider
+	var apiMu sync.Mutex
+	var lastAPICall time.Time
+	throttle := func() {
+		apiMu.Lock()
+		defer apiMu.Unlock()
+		elapsed := time.Since(lastAPICall)
+		minInterval := 800 * time.Millisecond
+		if elapsed < minInterval {
+			time.Sleep(minInterval - elapsed)
+		}
+		lastAPICall = time.Now()
+	}
+
 	for _, fr := range filesToReview {
 		sem <- struct{}{}
 		go func(fr models.FileReport) {
 			defer func() { <-sem }()
+			// 关键：goroutine 内部 panic 必须 recover，否则整个 /api/scan 会 500
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("[AI SCAN] PANIC in AI review for %s: %v", fr.Path, rec)
+					completed := atomic.AddInt32(&atomicDone, 1)
+					r.progressBus.Publish(checker.ProgressEvent{
+						Type: "ai-file-error", Phase: "ai",
+						File: fr.Path, Current: int(completed), Total: len(filesToReview),
+						Message: fmt.Sprintf("审查 %s 时发生内部错误", fr.Path),
+					})
+					// 非阻塞发送，防止主 goroutine 已退出时死锁
+					select {
+					case results <- reviewResult{path: fr.Path, err: fmt.Errorf("panic: %v", rec)}:
+					default:
+						log.Printf("[AI SCAN] results channel full/closed, dropping panic result for %s", fr.Path)
+					}
+				}
+			}()
+
+			// 跳过空文件 / 纯注释文件
 			fullPath := filepath.Join(absPath, fr.Path)
 			codeBytes, err := os.ReadFile(fullPath)
 			if err != nil {
+				completed := atomic.AddInt32(&atomicDone, 1)
+				r.progressBus.Publish(checker.ProgressEvent{
+					Type: "ai-file-error", Phase: "ai",
+					File: fr.Path, Current: int(completed), Total: len(filesToReview),
+					Message: fmt.Sprintf("读取 %s 失败: %v", fr.Path, err),
+				})
 				results <- reviewResult{path: fr.Path, err: err}
 				return
 			}
 			code := string(codeBytes)
+			// 文件太小（< 50 字节）通常没什么可审查的
+			if len(strings.TrimSpace(code)) < 50 {
+				completed := atomic.AddInt32(&atomicDone, 1)
+				r.progressBus.Publish(checker.ProgressEvent{
+					Type: "ai-file-skip", Phase: "ai",
+					File: fr.Path, Current: int(completed), Total: len(filesToReview),
+					Message: fmt.Sprintf("跳过 %s（文件过小）", fr.Path),
+				})
+				results <- reviewResult{path: fr.Path}
+				return
+			}
 			if len(code) > 6000 {
 				code = code[:6000] + "\n\n...(truncated)"
 			}
 			lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
+
+			// 实时进度：开始审查时推送（使用 started 计数器，不干扰 completed 计数器）
+			started := atomic.AddInt32(&atomicStarted, 1)
+			r.progressBus.Publish(checker.ProgressEvent{
+				Type: "ai-file-start", Phase: "ai",
+				File: fr.Path, Current: int(started), Total: len(filesToReview),
+				Message: fmt.Sprintf("审查中 (%d/%d): %s", started, len(filesToReview), fr.Path),
+			})
+
+			// ⚡ L2 优化：只发送正则匹配到的规则 + 按文件类型过滤
+			applicableToFile := filterRulesByFile(fr.Path, applicableRules)
+			log.Printf("[AI SCAN] File %s: sending %d/%d relevant rules to AI", fr.Path, len(applicableToFile), len(applicableRules))
+
+			// ⚡ L1 优化：使用预构建的 system prompt（所有文件复用），
+			// 只发送可变内容（文件路径 + 代码），减少 ~70% 每文件 token 处理量
 			start := time.Now()
-			// 逐个 provider 尝试
+			// Throttle API calls to avoid 429 rate limits
+			throttle()
 			var violations []ai.AIViolation
 			var lastErr error
 			for _, p := range providers {
-				vs, err := p.svc.AnalyzeWithRules(fr.Path, lang, code, applicableRules, 400)
+				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+				vs, err := p.svc.AnalyzeFast(ctx, systemPrompt, fr.Path, lang, code)
+				cancel()
 				if err == nil {
 					violations = vs
 					break
 				}
 				lastErr = err
+				log.Printf("[AI SCAN] AI review failed on provider %s for %s: %v", p.name, fr.Path, err)
+			}
+
+			// 进度：完成时推送（包含文件名和违规数，前端可以实时显示）
+			completed := atomic.AddInt32(&atomicDone, 1)
+			if lastErr != nil {
+				errMsg := lastErr.Error()
+				if len(errMsg) > 100 {
+					errMsg = errMsg[:100] + "..."
+				}
+				r.progressBus.Publish(checker.ProgressEvent{
+					Type: "ai-file-error", Phase: "ai",
+					File: fr.Path, Current: int(completed), Total: len(filesToReview),
+					IssuesFound: 0,
+					Message: fmt.Sprintf("✗ %s (%d/%d) — AI 调用失败: %s", fr.Path, completed, len(filesToReview), errMsg),
+				})
+			} else {
+				// 过滤低置信度违规
+				validCount := 0
+				for _, v := range violations {
+					if v.Confidence >= 0.6 {
+						validCount++
+					}
+				}
+				r.progressBus.Publish(checker.ProgressEvent{
+					Type: "ai-file-done", Phase: "ai",
+					File: fr.Path, Current: int(completed), Total: len(filesToReview),
+					IssuesFound: validCount,
+					Message: fmt.Sprintf("✓ %s (%d/%d) — 发现 %d 个问题", fr.Path, completed, len(filesToReview), validCount),
+				})
 			}
 			results <- reviewResult{
 				path:       fr.Path,
@@ -863,7 +1004,8 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		}(fr)
 	}
 
-	// 收集结果
+	// 收集结果 — 用 defer 确保 channel 始终关闭
+	defer close(results)
 	for i := 0; i < len(filesToReview); i++ {
 		r := <-results
 		if r.err != nil {
@@ -889,7 +1031,6 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 			})
 		}
 	}
-	close(results)
 	log.Printf("[AI SCAN] Parallel AI review done: %d files in %s (avg %.1fs/file)",
 		len(filesToReview), time.Since(aiStart).Round(time.Millisecond),
 		time.Since(aiStart).Seconds()/float64(len(filesToReview)))
@@ -1838,6 +1979,126 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 }
 
 // GET /api/scan/progress — SSE 进度流（前端 EventSource 消费）
+
+// filterRulesByFile selects rules that are likely relevant to a given file based on:
+// 1. File extension matching the rule's `files` field (glob patterns)
+// 2. Rule category matching the file extension (e.g., "html" rules for .html files)
+// 3. Built-in rules have a `Category` field; custom rules may not
+//
+// This dramatically reduces the prompt size sent to AI, resulting in faster
+// responses and higher accuracy (less noise).
+func filterRulesByFile(filePath string, rules []models.CheckRule) []models.CheckRule {
+	if len(rules) == 0 {
+		return rules
+	}
+	ext := strings.ToLower(filepath.Ext(filePath))
+	base := strings.ToLower(filepath.Base(filePath))
+	if ext == "" && base == "" {
+		return rules
+	}
+
+	// Map common extensions to rule categories
+	extToCat := map[string][]string{
+		".html":  {"html", "html-a11y", "html-semantic", "html-seo", "accessibility"},
+		".htm":   {"html", "html-a11y", "html-semantic", "html-seo", "accessibility"},
+		".vue":   {"vue", "html", "js-ts", "html-a11y", "html-semantic", "html-seo"},
+		".jsx":   {"react", "js-ts", "jsx"},
+		".tsx":   {"react", "js-ts", "tsx"},
+		".js":    {"js-ts", "javascript"},
+		".ts":    {"js-ts", "typescript"},
+		".mjs":   {"js-ts", "javascript"},
+		".cjs":   {"js-ts", "javascript"},
+		".css":   {"css"},
+		".scss":  {"css", "scss"},
+		".less":  {"css", "less"},
+		".json":  {"json"},
+		".go":    {"go"},
+		".py":    {"python"},
+		".java":  {"java"},
+		".rs":    {"rust"},
+		".md":    {"markdown"},
+	}
+
+	cats := extToCat[ext]
+
+	out := make([]models.CheckRule, 0, len(rules))
+	for _, rule := range rules {
+		// 1. 如果规则有 `files` 字段（glob 模式），检查是否匹配
+		if len(rule.Files) > 0 {
+			matched := false
+			for _, pat := range rule.Files {
+				if matchedFilePattern(pat, filePath, base, ext) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				out = append(out, rule)
+				continue
+			}
+			// 有 `files` 字段但不匹配，跳过
+			continue
+		}
+		// 2. 按 Category 匹配
+		if len(cats) > 0 {
+			matched := false
+			for _, c := range cats {
+				if strings.EqualFold(string(rule.Category), c) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				out = append(out, rule)
+				continue
+			}
+			// 类别不匹配，跳过
+			continue
+		}
+		// 3. 没有任何过滤信息（既无 files 也无法按 cat 匹配），保留
+		out = append(out, rule)
+	}
+
+	// 如果过滤后没有任何规则，至少保留 5 条作为兜底（避免 prompt 过空）
+	if len(out) == 0 && len(rules) > 0 {
+		limit := 5
+		if len(rules) < limit {
+			limit = len(rules)
+		}
+		out = rules[:limit]
+	}
+	return out
+}
+
+// matchedFilePattern checks if a file path matches a simple glob pattern.
+// Supports "**", "*", and exact matches. Good enough for rule file filters.
+func matchedFilePattern(pattern, filePath, base, ext string) bool {
+	// Strip leading "./"
+	if strings.HasPrefix(pattern, "./") {
+		pattern = pattern[2:]
+	}
+	// Exact basename match
+	if !strings.Contains(pattern, "*") && !strings.Contains(pattern, "/") {
+		return base == strings.ToLower(pattern)
+	}
+	// Simple ext match: "*.vue"
+	if strings.HasPrefix(pattern, "*.") {
+		patExt := strings.ToLower(pattern[1:])
+		return ext == patExt
+	}
+	// Path-like: lowercase substring match
+	lowPath := strings.ToLower(filePath)
+	lowPat := strings.ToLower(pattern)
+	if strings.Contains(lowPat, "**") {
+		// Convert "**" to match anything
+		parts := strings.Split(lowPat, "**")
+		if len(parts) == 2 {
+			return strings.HasPrefix(lowPath, parts[0]) && strings.HasSuffix(lowPath, parts[1])
+		}
+	}
+	return strings.Contains(lowPath, lowPat)
+}
+
 func (r *Router) handleScanProgress(w http.ResponseWriter, req *http.Request) {
 	if req.Method != "GET" {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")

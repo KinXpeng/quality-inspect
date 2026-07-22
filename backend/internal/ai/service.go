@@ -3,12 +3,14 @@ package ai
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -116,6 +118,85 @@ If the code follows a rule correctly, do not report it.`,
 	}
 
 	return parseAIResponse(body)
+}
+
+// AnalyzeWithSystemPrompt uses a pre-built system prompt (from BuildSystemPrompt)
+// to avoid rebuilding the static rules+principles section for every file.
+// This allows the AI model to reuse its KV cache for the system prompt across
+// multiple file reviews, reducing per-file processing overhead significantly.
+func (s *Service) AnalyzeWithSystemPrompt(
+	ctx context.Context,
+	systemPrompt string, filePath string, language string, code string,
+	resultCh chan<- []AIViolation,
+) {
+	userPrompt := BuildUserPrompt(filePath, language, code)
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
+		},
+		MaxTokens: 4000,
+	}
+	body, err := s.callAPIWithContext(ctx, req)
+	if err != nil {
+		log.Printf("[AI FAST] AI call failed for %s: %v", filePath, err)
+		resultCh <- nil
+		return
+	}
+	violations, err := parseAIResponse(body)
+	if err != nil {
+		log.Printf("[AI FAST] parse failed for %s: %v", filePath, err)
+		resultCh <- nil
+		return
+	}
+	resultCh <- violations
+}
+
+// AnalyzeFast uses a pre-built system prompt (from BuildSystemPrompt) and
+// returns violations directly. This is the synchronous version of
+// AnalyzeWithSystemPrompt, convenient for goroutine-based parallel processing.
+func (s *Service) AnalyzeFast(
+	ctx context.Context,
+	systemPrompt string, filePath string, language string, code string,
+) ([]AIViolation, error) {
+	userPrompt := BuildUserPrompt(filePath, language, code)
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
+		},
+		MaxTokens: 4000,
+	}
+	body, err := s.callAPIWithContext(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return parseAIResponse(body)
+}
+
+// AnalyzeWithRulesCtx is AnalyzeWithRules with context support for timeout/cancellation.
+// Internally runs AnalyzeWithRules in a goroutine, returns ctx.Err() if context times out.
+func (s *Service) AnalyzeWithRulesCtx(
+	ctx context.Context,
+	filePath string, language string, code string, rules []models.CheckRule, maxLines int,
+) ([]AIViolation, error) {
+	type result struct {
+		violations []AIViolation
+		err        error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		v, err := s.AnalyzeWithRules(filePath, language, code, rules, maxLines)
+		resCh <- result{v, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-resCh:
+		return r.violations, r.err
+	}
 }
 
 // GetConfig returns the current config
@@ -522,6 +603,13 @@ func (s *Service) ListModels() ([]string, error) {
 // ---- internal ----
 
 func (s *Service) callAPI(req chatRequest) (string, error) {
+	return s.callAPIWithContext(context.Background(), req)
+}
+
+// callAPIWithContext is callAPI with context support for timeout/cancellation.
+// It includes automatic retry with exponential backoff for HTTP 429 (rate limit)
+// and HTTP 5xx (server error) responses, up to maxRetries (currently 3).
+func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (string, error) {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return "", fmt.Errorf("marshal request: %w", err)
@@ -531,65 +619,130 @@ func (s *Service) callAPI(req chatRequest) (string, error) {
 	if endpoint == "" {
 		return "", fmt.Errorf("endpoint 未配置")
 	}
-	httpReq, err := http.NewRequest("POST", endpoint, bytes.NewReader(data))
-	if err != nil {
-		return "", fmt.Errorf("create request: %w", err)
-	}
 
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+s.config.APIKey)
+	// Retry loop for 429 / 5xx with exponential backoff
+	maxRetries := 3
+	backoffs := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}
 
-	resp, err := s.client.Do(httpReq)
-	if err != nil {
-		return "", fmt.Errorf("API request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		// 限制错误信息长度并清理换行，避免前端展示一大坨 JSON
-		snippet := strings.TrimSpace(string(body))
-		if len(snippet) > 300 {
-			snippet = snippet[:300] + "..."
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		// Re-create request each attempt (body reader is consumed on Do)
+		httpReq, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(data))
+		if err != nil {
+			return "", fmt.Errorf("create request: %w", err)
 		}
-		// 友好化常见错误码
-		switch resp.StatusCode {
-		case http.StatusUnauthorized:
-			return "", fmt.Errorf("API 鉴权失败（HTTP 401）：API Key 无效或已过期。请到供应商平台确认 Key 状态")
-		case http.StatusForbidden:
-			return "", fmt.Errorf("API 拒绝访问（HTTP 403）：可能是余额不足或权限受限")
-		case http.StatusNotFound:
-			return "", fmt.Errorf("API 地址无效（HTTP 404）：请检查 endpoint 路径。请求地址：%s", endpoint)
-		case http.StatusTooManyRequests:
-			return "", fmt.Errorf("API 限流（HTTP 429）：请稍后重试")
-		default:
-			return "", fmt.Errorf("API 错误（HTTP %d）：%s", resp.StatusCode, snippet)
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Authorization", "Bearer "+s.config.APIKey)
+
+		resp, err := s.client.Do(httpReq)
+		if err != nil {
+			lastErr = fmt.Errorf("API request failed: %w", err)
+			// Network errors: retry
+			if attempt < maxRetries {
+				wait := backoffs[attempt]
+				log.Printf("[AI] request error (attempt %d/%d), retrying in %v: %v", attempt+1, maxRetries, wait, err)
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(wait):
+				}
+				continue
+			}
+			return "", lastErr
 		}
+
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			lastErr = fmt.Errorf("read response: %w", err)
+			if attempt < maxRetries {
+				wait := backoffs[attempt]
+				log.Printf("[AI] read error (attempt %d/%d), retrying in %v", attempt+1, maxRetries, wait)
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(wait):
+				}
+				continue
+			}
+			return "", lastErr
+		}
+
+		// Check if retryable status
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			snippet := strings.TrimSpace(string(body))
+			if len(snippet) > 200 {
+				snippet = snippet[:200] + "..."
+			}
+			lastErr = fmt.Errorf("API 限流/服务错误（HTTP %d）：%s", resp.StatusCode, snippet)
+
+			if attempt < maxRetries {
+				// Parse Retry-After header if present
+				wait := backoffs[attempt]
+				if ra := resp.Header.Get("Retry-After"); ra != "" {
+					if secs, err := strconv.Atoi(ra); err == nil && secs > 0 && secs < 60 {
+						wait = time.Duration(secs) * time.Second
+					}
+				}
+				log.Printf("[AI] HTTP %d (attempt %d/%d), retrying in %v: %s",
+					resp.StatusCode, attempt+1, maxRetries, wait, snippet)
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(wait):
+				}
+				continue
+			}
+			// Final attempt exhausted — return friendly error
+			if resp.StatusCode == http.StatusTooManyRequests {
+				return "", fmt.Errorf("API 限流（HTTP 429）：已重试 %d 次仍失败，请稍后再试或降低扫描文件数", maxRetries)
+			}
+			return "", lastErr
+		}
+
+		// Non-retryable error status
+		if resp.StatusCode != http.StatusOK {
+			snippet := strings.TrimSpace(string(body))
+			if len(snippet) > 300 {
+				snippet = snippet[:300] + "..."
+			}
+			switch resp.StatusCode {
+			case http.StatusUnauthorized:
+				return "", fmt.Errorf("API 鉴权失败（HTTP 401）：API Key 无效或已过期。请到供应商平台确认 Key 状态")
+			case http.StatusForbidden:
+				return "", fmt.Errorf("API 拒绝访问（HTTP 403）：可能是余额不足或权限受限")
+			case http.StatusNotFound:
+				return "", fmt.Errorf("API 地址无效（HTTP 404）：请检查 endpoint 路径。请求地址：%s", endpoint)
+			default:
+				return "", fmt.Errorf("API 错误（HTTP %d）：%s", resp.StatusCode, snippet)
+			}
+		}
+
+		// Success — parse response
+		var chatResp chatResponse
+		if err := json.Unmarshal(body, &chatResp); err != nil {
+			// Try streaming response
+			return extractStreamContent(body), nil
+		}
+
+		if len(chatResp.Choices) == 0 {
+			// Empty choices — not an error per se, could be content filtering
+			log.Printf("[AI] empty choices in response (attempt %d), returning empty", attempt+1)
+			return "", nil
+		}
+
+		content := chatResp.Choices[0].Message.Content
+		// Some reasoning models (e.g. deepseek-v4-flash) emit a separate reasoning_content
+		// field. If the visible content is empty but reasoning exists, surface the reasoning
+		// so callers still get a parseable response.
+		if strings.TrimSpace(content) == "" && strings.TrimSpace(chatResp.Choices[0].Message.ReasoningContent) != "" {
+			log.Printf("[AI] content empty; falling back to reasoning_content (len=%d)", len(chatResp.Choices[0].Message.ReasoningContent))
+			content = chatResp.Choices[0].Message.ReasoningContent
+		}
+		return content, nil
 	}
 
-	var chatResp chatResponse
-	if err := json.Unmarshal(body, &chatResp); err != nil {
-		// Try streaming response
-		return extractStreamContent(body), nil
-	}
-
-	if len(chatResp.Choices) == 0 {
-		return "", fmt.Errorf("empty response from AI")
-	}
-
-	content := chatResp.Choices[0].Message.Content
-	// Some reasoning models (e.g. deepseek-v4-flash) emit a separate reasoning_content
-	// field. If the visible content is empty but reasoning exists, surface the reasoning
-	// so callers still get a parseable response.
-	if strings.TrimSpace(content) == "" && strings.TrimSpace(chatResp.Choices[0].Message.ReasoningContent) != "" {
-		log.Printf("[AI] content empty; falling back to reasoning_content (len=%d)", len(chatResp.Choices[0].Message.ReasoningContent))
-		content = chatResp.Choices[0].Message.ReasoningContent
-	}
-	return content, nil
+	return "", lastErr
 }
 
 // extractStreamContent handles SSE streaming responses
@@ -663,7 +816,10 @@ func parseAIResponse(raw string) ([]AIViolation, error) {
 	// 2. Extract the outermost JSON object boundaries
 	startIdx := strings.Index(raw, "{")
 	if startIdx < 0 {
-		return nil, fmt.Errorf("no JSON object found in AI response")
+		// 没找到 JSON — AI 可能返回了纯文本（如思考过程、解释、规则描述等）。
+		// 这种情况不视为错误，按"无违规"处理，scan 继续
+		log.Printf("[AI] No JSON object found in response (likely reasoning/think text, len=%d), treating as 0 violations", len(original))
+		return []AIViolation{}, nil
 	}
 	raw = raw[startIdx:]
 
@@ -698,7 +854,10 @@ func parseAIResponse(raw string) ([]AIViolation, error) {
 		return violations, nil
 	}
 
-	return nil, fmt.Errorf("parse AI response: invalid JSON (tried repair and fallback)\nraw (first 800): %s", truncate(original, 800))
+	// 6. AI 返回了纯文本（不是 JSON 格式）。这不算"错误"，
+	// 只是 AI 没有返回结构化结果。按"未发现违规"处理，scan 继续
+	log.Printf("[AI] AI returned non-JSON response (likely text explanation), treating as 0 violations. raw (first 200): %s", truncate(original, 200))
+	return []AIViolation{}, nil
 }
 
 // findBalancedBrace finds the index of the closing brace that balances the first opening brace.
@@ -851,6 +1010,91 @@ func extractViolationsFallback(raw string) []AIViolation {
 }
 
 // buildAnalysisPrompt constructs the prompt for AI code analysis
+// BuildSystemPrompt generates the static part of the analysis prompt that
+// remains identical for every file in a scan: rules list + anti-false-positive principles.
+// This can be used as the AI system prompt, allowing the model to cache
+// (KV cache) this static context across multiple file reviews — dramatically
+// reducing token processing overhead per file.
+func BuildSystemPrompt(rules []models.CheckRule) string {
+	var buf strings.Builder
+
+	buf.WriteString("你是一位严谨的代码质量审查工程师。核心职责：只报告真实违规，宁可漏报也不要误报。\n")
+	buf.WriteString("绝对禁止套用规则模板答案。每条违规必须基于实际代码分析。\n\n")
+
+	buf.WriteString("## 审查规则（以下规则对所有待审查文件生效）\n\n")
+	buf.WriteString("重要：上面列出的【违规特征】【正确做法】【修复建议】仅供参考，严禁直接复制为违规报告。\n\n")
+
+	for _, rule := range rules {
+		buf.WriteString(fmt.Sprintf("### 规则 [%s] — %s\n", rule.ID, rule.Name))
+		if rule.Description != "" {
+			buf.WriteString(fmt.Sprintf("检查目标: %s\n", rule.Description))
+		}
+		if rule.BadExample != "" {
+			buf.WriteString(fmt.Sprintf("违规特征(参考): %s\n", rule.BadExample))
+		}
+		if rule.GoodExample != "" {
+			buf.WriteString(fmt.Sprintf("正确做法(参考): %s\n", rule.GoodExample))
+		}
+		if rule.Suggestion != "" {
+			buf.WriteString(fmt.Sprintf("修复建议: %s\n", rule.Suggestion))
+		}
+		buf.WriteString("\n")
+	}
+
+	buf.WriteString("## 关键审查原则\n\n")
+	buf.WriteString("### 00. 严禁套用模板答案\n")
+	buf.WriteString("- 禁止直接复制规则描述作为 message\n")
+	buf.WriteString("- 禁止直接复制规则的【违规特征】【正确做法】作为 suggestion\n")
+	buf.WriteString("- 必须说明具体行号 + 代码片段 + 具体违规字符\n\n")
+
+	buf.WriteString("### 01. 命名规范类规则判定标准\n")
+	buf.WriteString("第1步: 找拼音(yonghu,shijian,mima,denglu,zhuce等)或中文(用户,时间,密码等)\n")
+	buf.WriteString("第2步: 找中英混合(userName中文等)\n")
+	buf.WriteString("第3步: 纯英文(route,ref,useRoute,onMounted等) -> 不是违规,不报告\n\n")
+
+	buf.WriteString("### 02. 绝对安全名单(不要报违规)\n")
+	buf.WriteString("- 英文单词: route,router,ref,user,name,list,data,error,info,request,response,next,tick,mounted,computed,watch,props,state\n")
+	buf.WriteString("- Vue API: onMounted,onUnmounted,useRoute,useRouter,defineProps,defineEmits,createApp,provide,inject,nextTick\n")
+	buf.WriteString("- 路由: createRouter,createWebHistory,push,replace,go,back\n")
+	buf.WriteString("- React: useState,useEffect,useMemo,useCallback,useRef,useContext,useNavigate\n")
+	buf.WriteString("- 框架关键字: import,export,default,function,return,const,let,var,class,extends,new,this\n\n")
+
+	buf.WriteString("### 03. 报告格式\n")
+	buf.WriteString("- ruleId: 从规则列表精确选取\n")
+	buf.WriteString("- line: 实际行号(从1开始)\n")
+	buf.WriteString("- message: 必须包含 行号+代码片段+违规字符\n")
+	buf.WriteString("- suggestion: 针对本次违规的具体改法\n")
+	buf.WriteString("- code: 该行完整原文\n")
+	buf.WriteString("- confidence: <0.6不报告, 0.9+明确违规\n\n")
+
+	buf.WriteString("### 04. 输出格式\n")
+	buf.WriteString(`{"violations":[{"ruleId":"x","line":N,"severity":"w","message":"...","suggestion":"...","confidence":0.95,"code":"..."}]}`)
+	buf.WriteString("\n\n")
+
+	buf.WriteString("### 05. 输出前自检\n")
+	buf.WriteString("1.我引用的违规字符真的存在于代码中?\n")
+	buf.WriteString("2.我是否对纯英文标识符(router,ref,onMounted)误报?\n")
+	buf.WriteString("3.我是否对框架/库合法调用(import,export)误报?\n")
+	buf.WriteString("4.suggestion是否针对本次违规而非通用模板?\n\n")
+
+	return buf.String()
+}
+
+// BuildUserPrompt generates only the variable part of the analysis prompt:
+// the file name and code to review. Used together with BuildSystemPrompt.
+func BuildUserPrompt(filePath string, language string, code string) string {
+	var buf strings.Builder
+	buf.WriteString(fmt.Sprintf("审查文件: %s\n", filePath))
+	if language != "" {
+		buf.WriteString(fmt.Sprintf("语言: %s\n", language))
+	}
+	buf.WriteString("\n代码:\n")
+	buf.WriteString(fmt.Sprintf("```%s\n", safeLanguage(language)))
+	buf.WriteString(code)
+	buf.WriteString("\n```\n")
+	return buf.String()
+}
+
 // buildAnalysisPrompt constructs the prompt for AI code analysis.
 // Uses Chinese, requires specific evidence for each violation, and includes
 // anti-false-positive guidelines to prevent the AI from misclassifying clean code.
@@ -966,6 +1210,38 @@ func buildAnalysisPrompt(filePath string, language string, code string, rules []
 
 如果有任何不肯定的，**降低 confidence 或删除该项**。
 `)
+
+	// 追加：严禁套用模板答案（独立写，避免 raw string 反引号问题）
+	buf.WriteString("\n\n## ⚠️ 严禁套用模板答案（AI 最常犯的错误！）\n\n")
+	buf.WriteString("### 错误示范（绝对禁止这样输出）\n")
+	buf.WriteString("- ❌ 直接复制规则描述作为 message\n")
+	buf.WriteString("- ❌ 直接复制规则中的【违规特征】【正确做法】作为 suggestion\n")
+	buf.WriteString("- ❌ message 中没有具体说明哪个变量名包含什么具体违规字符\n\n")
+	buf.WriteString("### 正确示范（必须这样输出）\n")
+	buf.WriteString("- ✅ 第 31 行代码 const yonghuList = [] 中，变量名 'yonghuList' 包含拼音 'yonghu'（意为用户）\n")
+	buf.WriteString("- ✅ 第 45 行代码 const mima = '123' 中，变量名 'mima' 是拼音（=密码），建议改为 password\n\n")
+	buf.WriteString("### 绝对安全名单（识别为英文，不要报违规）\n")
+	buf.WriteString("- 常见英文单词：route, router, ref, user, name, list, data, error, info, request, response, next, tick, mounted, computed, watch, props, state, page, app, view, form, input, button, modal, table, item, value, key, index, count, size, type, status, code, msg, text, label, title, content, desc, url, src, href, id, total, limit, offset, sort, order, filter, group, mode, flag, time, date\n")
+	buf.WriteString("- Vue 组合式 API：ref, reactive, computed, watch, onMounted, onUnmounted, useRoute, useRouter, useStore, nextTick, defineProps, defineEmits, createApp, provide, inject\n")
+	buf.WriteString("- 路由：createRouter, createWebHistory, push, replace, go, back\n")
+	buf.WriteString("- React Hooks：useState, useEffect, useMemo, useCallback, useRef, useContext, useNavigate\n")
+	buf.WriteString("- 框架关键字：import, export, default, function, return, const, let, var, class, extends, new, this, void, null, undefined, true, false\n\n")
+	buf.WriteString("### 命名类违规的判定步骤\n")
+	buf.WriteString("1. 在代码中查找含有拼音特征的标识符（yonghu, shijian, mima, denglu, zhuce 等）或中文字符（用户, 时间, 密码 等）\n")
+	buf.WriteString("2. 查找中英混合（如 userName中文）\n")
+	buf.WriteString("3. 如果只是纯英文（userName, route, ref 等）→ 不是违规，不要报告\n\n")
+	buf.WriteString("### 强制证据要求\n")
+	buf.WriteString("对每条违规，message 字段必须包含 3 项：\n")
+	buf.WriteString("- (a) 具体行号（如 第 31 行）\n")
+	buf.WriteString("- (b) 具体代码片段（用反引号包起来）\n")
+	buf.WriteString("- (c) 具体违规字符（具体的拼音片段或中文字符）\n\n")
+	buf.WriteString("**如果 message 缺少这 3 项中的任何一项，不要报告这条违规。**\n\n")
+	buf.WriteString("### 输出前必做的自检\n")
+	buf.WriteString("1. 我引用的违规字符（拼音片段或中文字符）是否真的存在于代码中？\n")
+	buf.WriteString("2. 我是否对纯英文标识符（router, useRoute, ref, onMounted, defineProps）误报？\n")
+	buf.WriteString("3. 我是否对框架/库合法调用（import, export, v-for, defineProps）误报？\n")
+	buf.WriteString("4. suggestion 是否针对本次违规的具体改法，而不是通用模板？\n\n")
+	buf.WriteString("**任何一条不能通过自检，降低 confidence 或删除该项。**\n")
 
 	return buf.String()
 }

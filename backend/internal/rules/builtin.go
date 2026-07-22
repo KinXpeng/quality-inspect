@@ -20,7 +20,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `<div\s+class=["'][^"']*header[^"']*["']|<div\s+class=["'][^"']*nav[^"']*["']|<div\s+class=["'][^"']*footer[^"']*["']|<div\s+class=["'][^"']*main[^"']*["']`,
 		Message:     "建议使用语义化标签替代 div.{class}",
 		Suggestion:  "将带有 header/nav/main/footer 类名的 div 替换为对应的语义化标签 <header>、<nav>、<main>、<footer>",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -36,7 +36,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "为 <img> 标签添加 alt 属性，描述图片内容",
 		BadExample:  `<img src="logo.png" />`,
 		GoodExample: `<img src="logo.png" alt="公司Logo" />`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -50,7 +50,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `<h[3-6][^>]*>`,
 		Message:     "可能存在标题层级跳跃问题",
 		Suggestion:  "确保标题按 h1 -> h2 -> h3 的层级顺序使用，不要跳跃",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -66,7 +66,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "使用 CSS 样式替代废弃标签，如用 text-align:center 替代 <center>",
 		BadExample:  `<center>内容</center>`,
 		GoodExample: `<div style="text-align:center">内容</div>`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -80,7 +80,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `<button\s[^>]*onClick[^>]*>(?!.*aria-label)[^<]*</button>|<a\s[^>]*onClick[^>]*>(?!.*aria-label)[^<]*</a>`,
 		Message:     "交互元素缺少 aria-label 属性",
 		Suggestion:  "为带有 onClick 事件但没有文本内容的按钮或链接添加 aria-label",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -94,7 +94,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `<input\s(?!.*aria-label)(?!.*aria-labelledby)[^>]*type=["'](?:text|password|email|number|tel|url|search|date)[^>]*>`,
 		Message:     "表单输入框缺少关联的 label 标签",
 		Suggestion:  "使用 <label> 标签关联输入框，或添加 aria-label 属性",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -112,7 +112,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `(&[^{]*\{[^}]*){4,}`,
 		Message:     "CSS 选择器嵌套层级过深（超过4层），影响可读性和性能",
 		Suggestion:  "将嵌套层级控制在 4 层以内，使用 BEM 命名或 CSS Modules 减少嵌套",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -128,7 +128,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "通过提升选择器特异性或调整样式结构来替代 !important",
 		BadExample:  `.btn { color: red !important; }`,
 		GoodExample: `.header .btn { color: red; }`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -156,7 +156,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `#[a-zA-Z][a-zA-Z0-9_-]*\s*\{`,
 		Message:     "使用了 ID 选择器，在组件化开发中容易造成样式冲突",
 		Suggestion:  "使用 class 选择器替代 ID 选择器",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -184,7 +184,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `expression\s*\(`,
 		Message:     "使用了已废弃的 CSS expression()，存在性能问题",
 		Suggestion:  "使用 JavaScript 替代 CSS expression()",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -204,7 +204,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "将 var 替换为 const（如果不会重新赋值）或 let（如果需要重新赋值）",
 		BadExample:  `var count = 0;`,
 		GoodExample: `let count = 0;`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -220,7 +220,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "移除 console.log 或使用统一的日志工具替代",
 		BadExample:  `console.log('debug info');`,
 		GoodExample: `logger.info('debug info');`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -234,7 +234,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `\bdebugger\b`,
 		Message:     "代码中包含 debugger 语句",
 		Suggestion:  "删除 debugger 语句",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -250,7 +250,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "将 any 替换为具体的类型定义或使用 unknown + 类型守卫",
 		BadExample:  `function process(data: any) {}`,
 		GoodExample: `function process(data: Record<string, unknown>) {}`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -266,7 +266,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "将 == 替换为 ===，将 != 替换为 !==",
 		BadExample:  `if (value == null) {}`,
 		GoodExample: `if (value === null || value === undefined) {}`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -294,7 +294,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `\beval\s*\(`,
 		Message:     "使用了 eval()，存在代码注入安全风险",
 		Suggestion:  "避免使用 eval()，使用 Function 构造器或 JSON.parse 等安全替代方案",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -310,7 +310,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "使用 textContent 或 createElement/appendChild 等安全的 DOM API",
 		BadExample:  `element.innerHTML = userInput;`,
 		GoodExample: `element.textContent = userInput;`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -340,7 +340,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "将敏感信息移至环境变量或配置文件，不要硬编码在代码中",
 		BadExample:  `const API_KEY = "sk-1234567890abcdef";`,
 		GoodExample: `const API_KEY = process.env.API_KEY;`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -402,7 +402,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Suggestion:  "为列表每个元素添加 key 属性，使用唯一 ID 而非 index",
 		BadExample:  `{items.map(item => <div>{item.name}</div>)}`,
 		GoodExample: `{items.map(item => <div key={item.id}>{item.name}</div>)}`,
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -416,7 +416,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `on\w+=\{\s*\(\)\s*=>|on\w+=\{\s*function`,
 		Message:     "Props 中使用了内联函数，可能导致子组件不必要的重渲染",
 		Suggestion:  "使用 useCallback 包裹回调函数，减少不必要的重渲染",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -430,7 +430,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `\bif\s*\([^)]*\)\s*\{[^}]*\buse[A-Z]\w*\s*\(`,
 		Message:     "Hook 在条件语句中调用，违反 React Hooks 规则",
 		Suggestion:  "将 Hook 调用移至组件函数顶层，条件逻辑放在 Hook 内部",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -444,7 +444,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `dangerouslySetInnerHTML`,
 		Message:     "使用了 dangerouslySetInnerHTML，存在 XSS 安全风险",
 		Suggestion:  "尽量使用 JSX 表达式替代，如必须使用请先用 DOMPurify 等库清理 HTML",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -458,7 +458,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `(?:const|function)\s+\w+\s*(?:=\s*)?\(\s*(?:props|{)\s*(?!\w+\s*:\s*\w+\s*})`,
 		Message:     "组件 Props 可能未定义 TypeScript 类型",
 		Suggestion:  "为组件 Props 定义 interface 并显式标注类型",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -476,7 +476,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `v-if=["'][^"']*["'].*v-for=["'][^"']*["']|v-for=["'][^"']*["'].*v-if=["'][^"']*["']`,
 		Message:     "同一元素上同时使用了 v-if 和 v-for，应使用 computed 过滤数据",
 		Suggestion:  "使用 computed 属性过滤列表数据，在模板中只使用 v-for",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -490,7 +490,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `props\s*:\s*\[`,
 		Message:     "Props 使用了数组语法，缺少类型定义",
 		Suggestion:  "使用对象语法定义 props 并指定类型，如 props: { name: String }",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -504,7 +504,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `addEventListener\s*\(`,
 		Message:     "使用了 addEventListener，请确保在组件销毁时调用 removeEventListener",
 		Suggestion:  "在 onBeforeUnmount/onUnmounted 或 beforeDestroy/destroyed 中清理事件监听",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -532,7 +532,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `\bwatch\s*\(.*setInterval|watch\s*\(.*setTimeout`,
 		Message:     "watch 中使用了定时器，请确保在 onCleanup 回调中清理",
 		Suggestion:  "使用 watch 的 onCleanup 参数清理定时器和订阅",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -564,7 +564,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `(?i)\b(TODO|FIXME|HACK|XXX)\b`,
 		Message:     "代码中包含标记注释",
 		Suggestion:  "检查注释中的 TODO/FIXME 是否已解决，或创建 issue 跟踪",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -610,7 +610,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `document\.write\s*\(`,
 		Message:     "使用了 document.write，存在 XSS 安全风险",
 		Suggestion:  "使用 createElement/appendChild 或 innerHTML（经过消毒后）替代",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -624,7 +624,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `(?i)(password|passwd|pwd|secret)\s*[:=]\s*["'][^"']+["']`,
 		Message:     "检测到硬编码的密码或密钥",
 		Suggestion:  "使用环境变量或密钥管理服务存储敏感信息",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 
@@ -642,7 +642,7 @@ func GetBuiltinRules() []models.CheckRule {
 		Pattern:     `console\.(log|debug|info|dir|table|trace)\s*\(`,
 		Message:     "代码中包含 console 调试输出语句",
 		Suggestion:  "移除调试 console 语句，或使用统一的日志框架",
-		Enabled:     true,
+		Enabled:     false,
 		Source:      models.SourceBuiltin,
 	})
 

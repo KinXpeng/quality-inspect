@@ -29,6 +29,7 @@ interface AppState {
   scanError: string
   scan: (projectPath: string, ruleIds?: string[], profileId?: string) => Promise<void>
   scanAI: (projectPath: string, ruleIds?: string[], profileId?: string) => Promise<void>
+  setScanError: (msg: string) => void
   clearScanError: () => void
 
   // 结果
@@ -196,6 +197,7 @@ export const useStore = create<AppState>((set, get) => ({
     }
   },
   clearScanError: () => set({ scanError: '' }),
+  setScanError: (msg: string) => set({ scanError: msg }),
 
   selectedIssue: null,
   setSelectedIssue: (issue) => set({ selectedIssue: issue }),

@@ -58,6 +58,7 @@ export default function ScannerPage() {
   const scan = useStore(s => s.scan)
   const scanAI = useStore(s => s.scanAI)
   const clearScanError = useStore(s => s.clearScanError)
+  const setScanError = useStore(s => s.setScanError)
   const loadQualityReport = useStore(s => s.loadQualityReport)
 
   const [activeChip, setActiveChip] = useState<FilterChip>('all')
@@ -69,13 +70,6 @@ export default function ScannerPage() {
   useEffect(() => {
     loadProfiles()
   }, [])
-
-  // Initialize selected rules when allRules load
-  useEffect(() => {
-    if (allRules.length > 0 && selectedRuleIds.size === 0) {
-      setSelectedRuleIds(new Set(allRules.filter(r => r.enabled).map(r => r.id)))
-    }
-  }, [allRules.length])
 
   // Filtered rules based on chip
   const filteredRules = useMemo(() => {
@@ -151,11 +145,22 @@ export default function ScannerPage() {
 
   const handleScan = () => {
     if (!project) return
+    // 校验：必须勾选至少一条规则（或选择了方案）才能扫描
+    if (selectedRuleIds.size === 0 && !selectedProfileId) {
+      setScanError('请先勾选至少一条检查规则，或选择一个检查方案')
+      return
+    }
     setShowConfirm(true)
   }
 
   const handleConfirmScan = async () => {
     if (!project) return
+    // 二次校验：即使从其他途径进入扫描，也要再次确认有规则
+    if (selectedRuleIds.size === 0 && !selectedProfileId) {
+      setScanError('请先勾选至少一条检查规则，或选择一个检查方案')
+      setShowConfirm(false)
+      return
+    }
     setShowConfirm(false)
     const ruleIds = Array.from(selectedRuleIds)
     // 后端统一为 AI 智能扫描，自动根据规则动态化生成 prompt，
@@ -667,12 +672,12 @@ export default function ScannerPage() {
                 </div>
               </div>
 
-              {/* 未选规则警告 */}
+              {/* 未选规则警告 — 默认不勾选任何规则时阻止扫描 */}
               {selectedRulesBreakdown.total === 0 && !selectedProfileId && (
-                <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800">
-                  <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
-                  <div className="text-xs text-amber-700 dark:text-amber-400">
-                    当前未选择任何规则，将使用后端全部内置规则进行扫描。如需精确控制检测范围，请先勾选规则。
+                <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800">
+                  <AlertTriangle size={16} className="text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+                  <div className="text-xs text-red-700 dark:text-red-400">
+                    <strong>未选择任何规则，无法开始扫描</strong>。请关闭弹窗，回到规则列表至少勾选 1 条规则（或选择一个检查方案）。
                   </div>
                 </div>
               )}
@@ -693,7 +698,11 @@ export default function ScannerPage() {
               <button onClick={() => setShowConfirm(false)} className="btn btn-secondary">
                 返回修改
               </button>
-              <button onClick={handleConfirmScan} className="btn bg-purple-600 text-white hover:bg-purple-700">
+              <button
+                onClick={handleConfirmScan}
+                disabled={selectedRulesBreakdown.total === 0 && !selectedProfileId}
+                className="btn bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
                 <Zap size={16} />
                 开始 AI 智能扫描
               </button>
@@ -732,6 +741,7 @@ function ScanningView({ projectName }: { projectName: string }) {
           appendScanLog('phase', ev.message || ev.phase)
           setScanProgress({ current: ev.current || 0, total: ev.total || 0, phase: ev.phase || '' })
         } else if (ev.type === 'file') {
+          // Regex 扫描：显示文件 + 发现的问题数
           const fileName = ev.file ? ev.file.split('/').pop() : ''
           if (ev.issuesFound > 0) {
             appendScanLog('warn', `扫描 ${ev.current}/${ev.total}: ${fileName} (发现 ${ev.issuesFound} 个问题)`)
@@ -739,13 +749,35 @@ function ScanningView({ projectName }: { projectName: string }) {
             appendScanLog('info', `扫描 ${ev.current}/${ev.total}: ${fileName}`)
           }
           setScanProgress({ current: ev.current, total: ev.total, phase: 'regex' })
+        } else if (ev.type === 'ai-start') {
+          // AI 审查开始
+          appendScanLog('phase', `🤖 ${ev.message || '开始 AI 智能审查'}`)
+          setScanProgress({ current: 0, total: ev.total || 0, phase: 'ai' })
+        } else if (ev.type === 'ai-file-start') {
+          // AI 开始审查某个文件
+          const fileName = ev.file ? ev.file.split('/').pop() : ''
+          appendScanLog('info', `🔍 审查中 (${ev.current}/${ev.total}): ${fileName}`)
+          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
+        } else if (ev.type === 'ai-file-done') {
+          // AI 完成某个文件的审查（成功）
+          appendScanLog(ev.issuesFound > 0 ? 'warn' : 'success', ev.message || `完成: ${ev.file}`)
+          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
+        } else if (ev.type === 'ai-file-error') {
+          // AI 审查某个文件失败
+          appendScanLog('warn', ev.message || `失败: ${ev.file}`)
+          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
+        } else if (ev.type === 'ai-file-skip') {
+          // 文件被跳过
+          appendScanLog('info', ev.message || `跳过: ${ev.file}`)
+          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
+        } else if (ev.type === 'ai-progress') {
+          // 兼容旧版进度事件
+          appendScanLog('info', ev.message || `AI 审查进度 ${ev.current}/${ev.total}`)
+          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
         } else if (ev.type === 'done') {
           appendScanLog('success', ev.message || '阶段完成')
-          if (ev.phase === 'ai') {
-            setScanProgress({ current: 1, total: 0, phase: 'ai' })
-          }
         } else if (ev.type === 'complete') {
-          appendScanLog('phase', '✓ 扫描全部完成')
+          appendScanLog('success', '✓ 扫描全部完成')
           setScanProgress({ current: 1, total: 1, phase: 'done' })
         }
       } catch { /* ignore */ }
@@ -814,10 +846,14 @@ function ScanningView({ projectName }: { projectName: string }) {
           {progress?.phase === 'ai' && (
             <div className="mt-4 max-w-xs mx-auto">
               <div className="h-1.5 rounded-full bg-surface-100 dark:bg-surface-800 overflow-hidden relative">
-                <div className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-purple-500 to-transparent animate-pulse-soft" />
+                <div
+                  className="h-full bg-gradient-to-r from-purple-500 to-purple-600 transition-all duration-500"
+                  style={{ width: `${pct}%` }}
+                />
+                <div className="absolute inset-y-0 left-0 w-1/4 bg-gradient-to-r from-transparent via-white/30 to-transparent animate-pulse-soft" style={{ width: `${pct}%` }} />
               </div>
               <div className="text-[11px] text-purple-600 dark:text-purple-400 mt-1 flex items-center justify-center gap-1">
-                <Sparkles size={11} className="animate-pulse-soft" /> AI 复核中…
+                <Sparkles size={11} className="animate-pulse-soft" /> AI 复核中 {pct}%
               </div>
             </div>
           )}

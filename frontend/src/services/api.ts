@@ -13,7 +13,23 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ...options,
   })
   if (!res.ok) {
-    const text = await res.text()
+    let text = ''
+    try {
+      // 优先尝试解析 JSON 错误（后端可能返回 {error: "..."}）
+      const json = await res.clone().json()
+      if (json && json.error) {
+        text = json.error
+      } else {
+        text = JSON.stringify(json)
+      }
+    } catch {
+      // 不是 JSON，读取纯文本
+      text = await res.text()
+    }
+    // 如果 body 为空，给个默认提示
+    if (!text || text.trim() === '') {
+      text = '服务器未返回详细错误信息，请检查后端日志'
+    }
     throw new Error(`API ${res.status}: ${text}`)
   }
   return res.json()
