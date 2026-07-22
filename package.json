@@ -7,10 +7,10 @@
   "scripts": {
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
     "dev:frontend": "cd frontend && npm run dev",
-    "dev:backend": "cd backend && go run main.go",
+    "dev:backend": "cd backend && C:/Users/57809/.workbuddy/binaries/go/versions/1.22.6/go/bin/go run main.go",
     "build:frontend": "cd frontend && npm run build",
-    "build:backend": "cd backend && go build -o ../dist-backend/qcheck-server.exe .",
-    "build:backend:mac": "cd backend && cross-env GOOS=darwin GOARCH=amd64 go build -o ../dist-backend/qcheck-server .",
+    "build:backend": "cd backend && C:/Users/57809/.workbuddy/binaries/go/versions/1.22.6/go/bin/go build -o ../dist-backend/qcheck-server.exe .",
+    "build:backend:mac": "cd backend && cross-env GOOS=darwin GOARCH=amd64 C:/Users/57809/.workbuddy/binaries/go/versions/1.22.6/go/bin/go build -o ../dist-backend/qcheck-server .",
     "build": "npm run build:frontend && npm run build:backend",
     "build:win": "npm run build && npx electron-builder --win",
     "build:mac": "npm run build:frontend && npm run build:backend:mac && npx electron-builder --mac",

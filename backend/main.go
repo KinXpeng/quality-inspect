@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"quality-inspect/internal/api"
+	"quality-inspect/internal/store"
 )
 
 const (
@@ -58,7 +59,21 @@ func main() {
 		log.Fatal("--serve 已启用但未找到 frontend/dist 目录，请先运行 npm run build:frontend")
 	}
 
-	router := api.NewRouter()
+	dbPath := filepath.Join(".", "qcheck.db")
+	if serveFrontend {
+		// In bundled mode, put db next to the executable
+		if exe, err := os.Executable(); err == nil {
+			dbPath = filepath.Join(filepath.Dir(exe), "qcheck.db")
+		}
+	}
+	s, err := store.NewStore(dbPath)
+	if err != nil {
+		log.Fatalf("Failed to open database: %v", err)
+	}
+	defer s.Close()
+	fmt.Printf("  🗄️  SQLite: %s\n", dbPath)
+
+	router := api.NewRouter(s)
 
 	// 生产模式：serve 前端静态文件
 	var handler http.Handler = router

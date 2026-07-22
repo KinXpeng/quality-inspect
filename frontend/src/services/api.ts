@@ -164,6 +164,12 @@ export async function saveAIConfig(config: AIConfig): Promise<AIConfig> {
   return request('/config/ai', { method: 'POST', body: JSON.stringify(config) })
 }
 
+// 获取所有供应商的已保存配置（用于切换供应商时恢复）
+export async function getAllProviderConfigs(): Promise<Record<string, AIConfig>> {
+  const r = await request<{ providers: Record<string, AIConfig> }>('/config/ai/providers')
+  return r.providers || {}
+}
+
 export async function testAIConnection(config: AIConfig): Promise<void> {
   return request('/config/ai/test', { method: 'POST', body: JSON.stringify(config) })
 }

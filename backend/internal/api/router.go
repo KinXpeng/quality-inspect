@@ -22,36 +22,35 @@ import (
 	"quality-inspect/internal/report"
 	"quality-inspect/internal/rules"
 	"quality-inspect/internal/scanner"
+	"quality-inspect/internal/store"
 )
 
 // Router handles HTTP API routing
 type Router struct {
-	mux             *http.ServeMux
-	scanStore       map[string]*models.ScanResult
-	profileStore    map[string]*models.CheckProfile
-	customRuleStore map[string]models.CheckRule // ID → rule
-	aiConfig        *models.AIConfig
-	mu              sync.RWMutex
-	customRuleMu    sync.RWMutex
-	aiConfigMu      sync.RWMutex
+	mux          *http.ServeMux
+	scanStore    map[string]*models.ScanResult
+	profileStore map[string]*models.CheckProfile
+	store        *store.Store
+	mu           sync.RWMutex
 	// progressBus 广播扫描进度给 SSE 订阅者
 	progressBus *ProgressBus
 }
 
-const customRulesFile = "custom-rules.json"
-const aiConfigFile = "ai-config.json"
-
-// NewRouter creates a new API router
-func NewRouter() *Router {
+// NewRouter creates a new API router backed by SQLite store.
+func NewRouter(s *store.Store) *Router {
 	r := &Router{
-		mux:             http.NewServeMux(),
-		scanStore:       make(map[string]*models.ScanResult),
-		profileStore:    make(map[string]*models.CheckProfile),
-		customRuleStore: make(map[string]models.CheckRule),
-		progressBus:     NewProgressBus(),
+		mux:          http.NewServeMux(),
+		scanStore:    make(map[string]*models.ScanResult),
+		profileStore: make(map[string]*models.CheckProfile),
+		store:        s,
+		progressBus:  NewProgressBus(),
 	}
-	r.loadCustomRules()
-	r.loadAIConfig()
+
+	// seed builtin rules into sqlite (idempotent)
+	if err := s.SeedBuiltinRules(rules.GetBuiltinRules()); err != nil {
+		log.Println("[Router] WARN: seed builtin rules:", err)
+	}
+
 	r.setupRoutes()
 	return r
 }
@@ -100,39 +99,7 @@ func (pb *ProgressBus) Publish(ev checker.ProgressEvent) {
 	}
 }
 
-// loadCustomRules loads custom rules from the JSON file
-func (r *Router) loadCustomRules() {
-	data, err := os.ReadFile(customRulesFile)
-	if err != nil {
-		return // file doesn't exist yet, that's OK
-	}
-	var rules []models.CheckRule
-	if err := json.Unmarshal(data, &rules); err != nil {
-		return
-	}
-	r.customRuleMu.Lock()
-	for _, rule := range rules {
-		r.customRuleStore[rule.ID] = rule
-	}
-	r.customRuleMu.Unlock()
-}
-
-// saveCustomRules persists custom rules to the JSON file
-func (r *Router) saveCustomRules() {
-	r.customRuleMu.RLock()
-	rules := make([]models.CheckRule, 0, len(r.customRuleStore))
-	for _, rule := range r.customRuleStore {
-		rules = append(rules, rule)
-	}
-	r.customRuleMu.RUnlock()
-
-	data, err := json.MarshalIndent(rules, "", "  ")
-	if err != nil {
-		return
-	}
-	os.WriteFile(customRulesFile, data, 0644)
-}
-
+// ---- Handlers ----
 func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/rules/builtin", r.handleBuiltinRules)
 	r.mux.HandleFunc("/api/rules/parse-md", r.handleParseMdRules)
@@ -143,6 +110,7 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/config/ai", r.handleAIConfig)
 	r.mux.HandleFunc("/api/config/ai/test", r.handleAIConfigTest)
 	r.mux.HandleFunc("/api/config/ai/models", r.handleAIConfigModels)
+	r.mux.HandleFunc("/api/config/ai/providers", r.handleAIConfigProviders)
 	r.mux.HandleFunc("/api/scan", r.handleScan)
 	r.mux.HandleFunc("/api/scan/ai", r.handleAIScan)
 	r.mux.HandleFunc("/api/scan/progress", r.handleScanProgress)
@@ -206,7 +174,11 @@ func (r *Router) handleBuiltinRules(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	builtinRules := rules.GetBuiltinRules()
+	builtinRules, err := r.store.GetBuiltinRules()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load rules: "+err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, builtinRules)
 }
 
@@ -230,14 +202,11 @@ func (r *Router) handleParseMdRules(w http.ResponseWriter, req *http.Request) {
 
 	result := rules.ParseMdRules(request.Content, request.Name)
 
-	// 持久化存储解析出的规则到后端
+	// 持久化存储解析出的规则到 sqlite
 	if result.Success && len(result.Rules) > 0 {
-		r.customRuleMu.Lock()
-		for _, rule := range result.Rules {
-			r.customRuleStore[rule.ID] = rule
+		if err := r.store.SaveCustomRules(result.Rules); err != nil {
+			log.Println("[Router] save md rules:", err)
 		}
-		r.customRuleMu.Unlock()
-		r.saveCustomRules()
 	}
 
 	writeJSON(w, http.StatusOK, result)
@@ -261,11 +230,19 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 		return
 	}
 
-	// 获取 AI 配置
-	r.aiConfigMu.RLock()
-	aiCfg := r.aiConfig
-	r.aiConfigMu.RUnlock()
-
+	// 获取 AI 配置：优先从供应商配置表读取，兜底旧版全局表
+	aiCfg, err := r.store.GetAnyValidProviderConfig()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load AI config: "+err.Error())
+		return
+	}
+	if aiCfg == nil {
+		aiCfg, err = r.store.GetAIConfig()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to load AI config: "+err.Error())
+			return
+		}
+	}
 	if aiCfg == nil || aiCfg.APIKey == "" || aiCfg.Endpoint == "" {
 		writeError(w, http.StatusBadRequest, "AI 配置未完成，无法优化规则。请先在设置页面配置 AI 模型。")
 		return
@@ -384,12 +361,9 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 	}
 
 	if len(optimized) > 0 {
-		r.customRuleMu.Lock()
-		for _, rule := range optimized {
-			r.customRuleStore[rule.ID] = rule
+		if err := r.store.SaveCustomRules(optimized); err != nil {
+			log.Println("[Router] save ai-optimized rules:", err)
 		}
-		r.customRuleMu.Unlock()
-		r.saveCustomRules()
 	}
 
 	writeJSON(w, http.StatusOK, models.ParseMdRulesResponse{
@@ -432,19 +406,18 @@ func inferPattern(text string) string {
 func (r *Router) handleCustomRules(w http.ResponseWriter, req *http.Request) {
 	switch req.Method {
 	case "GET":
-		r.customRuleMu.RLock()
-		rules := make([]models.CheckRule, 0, len(r.customRuleStore))
-		for _, rule := range r.customRuleStore {
-			rules = append(rules, rule)
+		rules, err := r.store.GetCustomRules()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to load custom rules: "+err.Error())
+			return
 		}
-		r.customRuleMu.RUnlock()
 		writeJSON(w, http.StatusOK, rules)
 
 	case "DELETE":
-		r.customRuleMu.Lock()
-		r.customRuleStore = make(map[string]models.CheckRule)
-		r.customRuleMu.Unlock()
-		r.saveCustomRules()
+		if err := r.store.DeleteAllCustomRules(); err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to delete custom rules: "+err.Error())
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"message": "All custom rules deleted"})
 
 	default:
@@ -463,20 +436,22 @@ func (r *Router) handleCustomRuleByID(w http.ResponseWriter, req *http.Request) 
 
 	switch req.Method {
 	case "GET":
-		r.customRuleMu.RLock()
-		rule, exists := r.customRuleStore[id]
-		r.customRuleMu.RUnlock()
-		if !exists {
+		rule, err := r.store.GetCustomRuleByID(id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to load rule: "+err.Error())
+			return
+		}
+		if rule == nil {
 			writeError(w, http.StatusNotFound, "Rule not found: "+id)
 			return
 		}
 		writeJSON(w, http.StatusOK, rule)
 
 	case "DELETE":
-		r.customRuleMu.Lock()
-		delete(r.customRuleStore, id)
-		r.customRuleMu.Unlock()
-		r.saveCustomRules()
+		if err := r.store.DeleteCustomRule(id); err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to delete rule: "+err.Error())
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"message": "Rule deleted: " + id})
 
 	default:
@@ -558,15 +533,17 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 
 	// Get applicable rules
 	var applicableRules []models.CheckRule
-	builtinRules := rules.GetBuiltinRules()
+	builtinRules, err := r.store.GetBuiltinRules()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load rules: "+err.Error())
+		return
+	}
 
 	// 从后端持久化存储加载自定义规则
-	r.customRuleMu.RLock()
-	customRules := make([]models.CheckRule, 0, len(r.customRuleStore))
-	for _, rule := range r.customRuleStore {
-		customRules = append(customRules, rule)
+	customRules, err := r.store.GetCustomRules()
+	if err != nil {
+		customRules = nil
 	}
-	r.customRuleMu.RUnlock()
 
 	if len(scanReq.RuleIDs) > 0 {
 		// Filter by specified rule IDs (check both builtin and stored custom rules)
@@ -1331,44 +1308,22 @@ var _ = filepath.ToSlash
 
 // ---- AI Config ----
 
-// loadAIConfig loads AI configuration from file
-func (r *Router) loadAIConfig() {
-	data, err := os.ReadFile(aiConfigFile)
-	if err != nil {
-		return
-	}
-	var config models.AIConfig
-	if json.Unmarshal(data, &config) == nil {
-		r.aiConfigMu.Lock()
-		r.aiConfig = &config
-		r.aiConfigMu.Unlock()
-	}
-}
-
-// saveAIConfig persists AI configuration to file
-func (r *Router) saveAIConfig(config models.AIConfig) {
-	r.aiConfigMu.Lock()
-	r.aiConfig = &config
-	r.aiConfigMu.Unlock()
-
-	data, _ := json.MarshalIndent(config, "", "  ")
-	os.WriteFile(aiConfigFile, data, 0644)
-}
-
 // GET /api/config/ai  — get current config (apiKey masked)
 // POST /api/config/ai — update config
 func (r *Router) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 	switch req.Method {
 	case "GET":
-		r.aiConfigMu.RLock()
-		config := r.aiConfig
-		r.aiConfigMu.RUnlock()
-		if config == nil {
+		cfg, err := r.store.GetAIConfig()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to load config: "+err.Error())
+			return
+		}
+		if cfg == nil {
 			writeJSON(w, http.StatusOK, models.AIConfig{})
 			return
 		}
 		// Mask API key for safe retrieval
-		safe := *config
+		safe := *cfg
 		if len(safe.APIKey) > 8 {
 			safe.APIKey = safe.APIKey[:4] + "****" + safe.APIKey[len(safe.APIKey)-4:]
 		} else if safe.APIKey != "" {
@@ -1383,13 +1338,15 @@ func (r *Router) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 
-		r.aiConfigMu.RLock()
-		old := r.aiConfig
-		r.aiConfigMu.RUnlock()
-
-		// If API key is masked (contains ****), keep the old key
-		if strings.Contains(config.APIKey, "****") && old != nil && old.APIKey != "" {
-			config.APIKey = old.APIKey
+		// 如果是已知供应商切换，尝试从历史配置中恢复 apiKey（防止脱敏值覆盖真实 key）
+		if strings.Contains(config.APIKey, "****") {
+			saved, _ := r.store.GetProviderConfig(config.Provider)
+			if saved == nil {
+				saved, _ = r.store.GetAIConfig() // 兜底：旧版全局配置
+			}
+			if saved != nil && saved.APIKey != "" {
+				config.APIKey = saved.APIKey
+			}
 		}
 
 		// Set defaults for known providers
@@ -1411,11 +1368,21 @@ func (r *Router) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 					config.Model = "gpt-4o-mini"
 				}
 			default:
-				config.Provider = "custom"
+				if config.Provider == "" {
+					config.Provider = "custom"
+				}
 			}
 		}
 
-		r.saveAIConfig(config)
+		// 按供应商独立存储配置
+		if err := r.store.SaveProviderConfig(config.Provider, config); err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to save config: "+err.Error())
+			return
+		}
+
+		// Also save to legacy ai_config for backward compatibility
+		_ = r.store.SaveAIConfig(config)
+
 		// Return updated (masked) config
 		safe := config
 		if len(safe.APIKey) > 8 {
@@ -1426,6 +1393,29 @@ func (r *Router) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 	}
+}
+
+// GET /api/config/ai/providers — 获取所有供应商的已保存配置（key 脱敏）
+func (r *Router) handleAIConfigProviders(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "GET" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	// 一次性迁移：如果 ai_config 有遗留数据而 ai_provider_configs 为空，自动迁移
+	if err := r.store.MigrateLegacyAIConfig(); err != nil {
+		log.Println("[AIConfig] migrate legacy:", err)
+	}
+
+	configs, err := r.store.GetAllProviderConfigs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load provider configs: "+err.Error())
+		return
+	}
+	if configs == nil {
+		configs = make(map[string]*models.AIConfig)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": configs})
 }
 
 // POST /api/config/ai/test — test AI connection
@@ -1442,11 +1432,12 @@ func (r *Router) handleAIConfigTest(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 如果前端传回的 apiKey 是脱敏版本（包含 ****），说明用户没改 key，
-	// 应该从后端存储中取真实 key 用于测试，否则会被 DeepSeek 当成无效 key 拒绝。
+	// 应该从后端存储中取真实 key 用于测试，否则会被当成无效 key 拒绝。
 	if strings.Contains(config.APIKey, "****") {
-		r.aiConfigMu.RLock()
-		saved := r.aiConfig
-		r.aiConfigMu.RUnlock()
+		saved, _ := r.store.GetProviderConfig(config.Provider)
+		if saved == nil {
+			saved, _ = r.store.GetAIConfig() // 兜底：旧版全局配置
+		}
 		if saved != nil && saved.APIKey != "" {
 			config.APIKey = saved.APIKey
 		} else {
@@ -1507,9 +1498,10 @@ func (r *Router) handleAIConfigModels(w http.ResponseWriter, req *http.Request) 
 
 	// 脱敏 key 还原
 	if strings.Contains(config.APIKey, "****") {
-		r.aiConfigMu.RLock()
-		saved := r.aiConfig
-		r.aiConfigMu.RUnlock()
+		saved, _ := r.store.GetProviderConfig(config.Provider)
+		if saved == nil {
+			saved, _ = r.store.GetAIConfig() // 兜底：旧版全局配置
+		}
 		if saved != nil && saved.APIKey != "" {
 			config.APIKey = saved.APIKey
 		} else {
@@ -1577,11 +1569,19 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Validate AI config
-	r.aiConfigMu.RLock()
-	aiCfg := r.aiConfig
-	r.aiConfigMu.RUnlock()
-
+	// Validate AI config — 优先从供应商配置表读取，兜底旧版全局表
+	aiCfg, err := r.store.GetAnyValidProviderConfig()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load AI config: "+err.Error())
+		return
+	}
+	if aiCfg == nil {
+		aiCfg, err = r.store.GetAIConfig()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to load AI config: "+err.Error())
+			return
+		}
+	}
 	if aiCfg == nil || aiCfg.APIKey == "" || aiCfg.Endpoint == "" {
 		writeError(w, http.StatusBadRequest, "AI 配置未完成，请先在设置页面配置 AI 模型")
 		return
@@ -1628,14 +1628,16 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
 
 	// First: regex scan to get candidate files and rules
 	var applicableRules []models.CheckRule
-	builtinRules := rules.GetBuiltinRules()
-
-	r.customRuleMu.RLock()
-	customRules := make([]models.CheckRule, 0, len(r.customRuleStore))
-	for _, rule := range r.customRuleStore {
-		customRules = append(customRules, rule)
+	builtinRules, err := r.store.GetBuiltinRules()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load rules: "+err.Error())
+		return
 	}
-	r.customRuleMu.RUnlock()
+
+	customRules, err := r.store.GetCustomRules()
+	if err != nil {
+		customRules = nil
+	}
 
 	if len(scanReq.RuleIDs) > 0 {
 		ruleIDSet := make(map[string]bool)

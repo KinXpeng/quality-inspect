@@ -1,0 +1,556 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"quality-inspect/internal/models"
+
+	_ "modernc.org/sqlite"
+)
+
+// Store provides SQLite-backed persistent storage for rules and configuration.
+type Store struct {
+	db *sql.DB
+	mu sync.RWMutex
+}
+
+// NewStore opens or creates the SQLite database at the given path.
+func NewStore(dbPath string) (*Store, error) {
+	db, err := sql.Open("sqlite", dbPath+"?_journal=WAL&_busy_timeout=5000")
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+
+	db.SetMaxOpenConns(1) // SQLite works best with single writer
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+// ----- Schema migration -----
+
+func (s *Store) migrate() error {
+	migrations := []string{
+		`CREATE TABLE IF NOT EXISTS rules (
+			id          TEXT PRIMARY KEY,
+			name        TEXT NOT NULL,
+			category    TEXT NOT NULL DEFAULT '',
+			severity    TEXT NOT NULL DEFAULT 'warning',
+			description TEXT NOT NULL DEFAULT '',
+			files       TEXT NOT NULL DEFAULT '[]',
+			pattern     TEXT NOT NULL DEFAULT '',
+			message     TEXT NOT NULL DEFAULT '',
+			suggestion  TEXT NOT NULL DEFAULT '',
+			bad_example TEXT NOT NULL DEFAULT '',
+			good_example TEXT NOT NULL DEFAULT '',
+			enabled     INTEGER NOT NULL DEFAULT 1,
+			source      TEXT NOT NULL DEFAULT 'custom-md',
+			source_doc  TEXT NOT NULL DEFAULT '',
+			created_at  TEXT NOT NULL DEFAULT '',
+			updated_at  TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_rules_source ON rules(source)`,
+		`CREATE INDEX IF NOT EXISTS idx_rules_category ON rules(category)`,
+		`CREATE INDEX IF NOT EXISTS idx_rules_enabled ON rules(enabled)`,
+
+		`CREATE TABLE IF NOT EXISTS ai_config (
+			key   TEXT PRIMARY KEY,
+			value TEXT NOT NULL DEFAULT ''
+		)`,
+
+		// 按供应商独立存储 AI 配置（每个供应商一份）
+		`CREATE TABLE IF NOT EXISTS ai_provider_configs (
+			provider      TEXT NOT NULL PRIMARY KEY,
+			endpoint      TEXT NOT NULL DEFAULT '',
+			api_key       TEXT NOT NULL DEFAULT '',
+			model         TEXT NOT NULL DEFAULT '',
+			use_full_path INTEGER NOT NULL DEFAULT 0,
+			enabled       INTEGER NOT NULL DEFAULT 0
+		)`,
+	}
+	for _, q := range migrations {
+		if _, err := s.db.Exec(q); err != nil {
+			return fmt.Errorf("migration %q: %w", q, err)
+		}
+	}
+	return nil
+}
+
+// ----- Seed builtin rules -----
+
+// SeedBuiltinRules inserts builtin rules. Uses INSERT OR REPLACE so
+// re-running is safe and updates any rule that changed in code.
+func (s *Store) SeedBuiltinRules(rules []models.CheckRule) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO rules
+		(id, name, category, severity, description, files, pattern, message,
+		 suggestion, bad_example, good_example, enabled, source, source_doc, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	now := time.Now().Format(time.RFC3339)
+	for _, r := range rules {
+		filesJSON, _ := json.Marshal(r.Files)
+		enabled := 0
+		if r.Enabled {
+			enabled = 1
+		}
+		createdAt := r.CreatedAt
+		if createdAt == "" {
+			createdAt = now
+		}
+		_, err := stmt.Exec(
+			r.ID, r.Name, string(r.Category), string(r.Severity),
+			r.Description, string(filesJSON), r.Pattern, r.Message,
+			r.Suggestion, r.BadExample, r.GoodExample,
+			enabled, string(r.Source), r.SourceDoc,
+			createdAt, now,
+		)
+		if err != nil {
+			return fmt.Errorf("seed rule %s: %w", r.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// ----- Rule queries -----
+
+// GetBuiltinRules returns all rules with source='builtin'.
+func (s *Store) GetBuiltinRules() ([]models.CheckRule, error) {
+	return s.queryRules(`SELECT * FROM rules WHERE source='builtin' ORDER BY id`)
+}
+
+// GetCustomRules returns all rules with source != 'builtin'.
+func (s *Store) GetCustomRules() ([]models.CheckRule, error) {
+	return s.queryRules(`SELECT * FROM rules WHERE source != 'builtin' ORDER BY id`)
+}
+
+// GetCustomRuleByID returns a single custom rule.
+func (s *Store) GetCustomRuleByID(id string) (*models.CheckRule, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT * FROM rules WHERE id=? AND source != 'builtin'`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	rules := scanRules(rows)
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	return &rules[0], nil
+}
+
+// GetAllRules returns all rules (builtin + custom).
+func (s *Store) GetAllRules() ([]models.CheckRule, error) {
+	return s.queryRules(`SELECT * FROM rules ORDER BY source, id`)
+}
+
+// GetEnabledRules returns all enabled rules.
+func (s *Store) GetEnabledRules() ([]models.CheckRule, error) {
+	return s.queryRules(`SELECT * FROM rules WHERE enabled=1 ORDER BY source, id`)
+}
+
+// SaveCustomRules saves multiple custom rules (batch insert/replace).
+func (s *Store) SaveCustomRules(rules []models.CheckRule) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO rules
+		(id, name, category, severity, description, files, pattern, message,
+		 suggestion, bad_example, good_example, enabled, source, source_doc, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	now := time.Now().Format(time.RFC3339)
+	for _, r := range rules {
+		filesJSON, _ := json.Marshal(r.Files)
+		enabled := 0
+		if r.Enabled {
+			enabled = 1
+		}
+		source := string(r.Source)
+		if source == "" {
+			source = string(models.SourceCustomMd)
+		}
+		createdAt := r.CreatedAt
+		if createdAt == "" {
+			createdAt = now
+		}
+		_, err := stmt.Exec(
+			r.ID, r.Name, string(r.Category), string(r.Severity),
+			r.Description, string(filesJSON), r.Pattern, r.Message,
+			r.Suggestion, r.BadExample, r.GoodExample,
+			enabled, source, r.SourceDoc,
+			createdAt, now,
+		)
+		if err != nil {
+			return fmt.Errorf("save rule %s: %w", r.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteCustomRule deletes a single custom rule by ID.
+func (s *Store) DeleteCustomRule(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM rules WHERE id=? AND source != 'builtin'`, id)
+	return err
+}
+
+// DeleteAllCustomRules deletes all non-builtin rules.
+func (s *Store) DeleteAllCustomRules() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM rules WHERE source != 'builtin'`)
+	return err
+}
+
+// ----- AI Config -----
+
+// GetAIConfig retrieves AI config from the key-value store.
+func (s *Store) GetAIConfig() (*models.AIConfig, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT key, value FROM ai_config`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	cfg := &models.AIConfig{}
+	hasKeys := false
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			continue
+		}
+		hasKeys = true
+		switch k {
+		case "provider":
+			cfg.Provider = v
+		case "api_key":
+			cfg.APIKey = v
+		case "endpoint":
+			cfg.Endpoint = v
+		case "model":
+			cfg.Model = v
+		case "use_full_path":
+			cfg.UseFullPath = strings.ToLower(v) == "true"
+		case "enabled":
+			cfg.Enabled = strings.ToLower(v) == "true"
+		}
+	}
+	if !hasKeys {
+		return nil, nil
+	}
+	return cfg, nil
+}
+
+// SaveAIConfig persists AI config to the key-value store.
+func (s *Store) SaveAIConfig(cfg models.AIConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Simple upsert: delete all then insert
+	if _, err := tx.Exec(`DELETE FROM ai_config`); err != nil {
+		return err
+	}
+
+	stmt, err := tx.Prepare(`INSERT INTO ai_config (key, value) VALUES (?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	pairs := map[string]string{
+		"provider":      cfg.Provider,
+		"api_key":       cfg.APIKey,
+		"endpoint":      cfg.Endpoint,
+		"model":         cfg.Model,
+		"use_full_path": fmt.Sprintf("%t", cfg.UseFullPath),
+		"enabled":       fmt.Sprintf("%t", cfg.Enabled),
+	}
+	for k, v := range pairs {
+		if _, err := stmt.Exec(k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ----- Per-Provider AI Config -----
+
+// MigrateLegacyAIConfig copies data from the old ai_config key-value table
+// into ai_provider_configs (one-off, idempotent). Only runs when
+// ai_provider_configs is empty AND ai_config has a non-empty provider.
+func (s *Store) MigrateLegacyAIConfig() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Check if ai_provider_configs already has data
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM ai_provider_configs`).Scan(&count); err != nil {
+		return fmt.Errorf("migrate: count provider_configs: %w", err)
+	}
+	if count > 0 {
+		return nil // already migrated
+	}
+
+	// Read legacy config
+	cfg, err := s.getAIConfigLocked()
+	if err != nil || cfg == nil {
+		return err
+	}
+	if cfg.Provider == "" {
+		return nil // nothing to migrate
+	}
+
+	// Copy to per-provider table
+	useFullPath := 0
+	if cfg.UseFullPath {
+		useFullPath = 1
+	}
+	enabled := 0
+	if cfg.Enabled {
+		enabled = 1
+	}
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO ai_provider_configs
+		(provider, endpoint, api_key, model, use_full_path, enabled)
+		VALUES (?,?,?,?,?,?)`,
+		cfg.Provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, enabled)
+	return err
+}
+
+// getAIConfigLocked is like GetAIConfig but assumes caller holds s.mu.
+func (s *Store) getAIConfigLocked() (*models.AIConfig, error) {
+	rows, err := s.db.Query(`SELECT key, value FROM ai_config`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	cfg := &models.AIConfig{}
+	hasKeys := false
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			continue
+		}
+		hasKeys = true
+		switch k {
+		case "provider":
+			cfg.Provider = v
+		case "api_key":
+			cfg.APIKey = v
+		case "endpoint":
+			cfg.Endpoint = v
+		case "model":
+			cfg.Model = v
+		case "use_full_path":
+			cfg.UseFullPath = strings.ToLower(v) == "true"
+		case "enabled":
+			cfg.Enabled = strings.ToLower(v) == "true"
+		}
+	}
+	if !hasKeys {
+		return nil, nil
+	}
+	return cfg, nil
+}
+
+// GetProviderConfig retrieves AI config for a specific provider.
+// Returns nil, nil if the provider has never been saved.
+func (s *Store) GetProviderConfig(provider string) (*models.AIConfig, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row := s.db.QueryRow(`SELECT endpoint, api_key, model, use_full_path, enabled
+		FROM ai_provider_configs WHERE provider=?`, provider)
+
+	cfg := &models.AIConfig{Provider: provider}
+	var useFullPath, enabled int
+	err := row.Scan(&cfg.Endpoint, &cfg.APIKey, &cfg.Model, &useFullPath, &enabled)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg.UseFullPath = useFullPath != 0
+	cfg.Enabled = enabled != 0
+	return cfg, nil
+}
+
+// SaveProviderConfig persists AI config for a specific provider.
+func (s *Store) SaveProviderConfig(provider string, cfg models.AIConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	useFullPath := 0
+	if cfg.UseFullPath {
+		useFullPath = 1
+	}
+	enabled := 0
+	if cfg.Enabled {
+		enabled = 1
+	}
+
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO ai_provider_configs
+		(provider, endpoint, api_key, model, use_full_path, enabled)
+		VALUES (?,?,?,?,?,?)`,
+		provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, enabled)
+	return err
+}
+
+// GetAllProviderConfigs returns all saved provider configs (keys masked).
+func (s *Store) GetAllProviderConfigs() (map[string]*models.AIConfig, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled
+		FROM ai_provider_configs`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make(map[string]*models.AIConfig)
+	for rows.Next() {
+		cfg := &models.AIConfig{}
+		var useFullPath, enabled int
+		if err := rows.Scan(&cfg.Provider, &cfg.Endpoint, &cfg.APIKey, &cfg.Model,
+			&useFullPath, &enabled); err != nil {
+			continue
+		}
+		cfg.UseFullPath = useFullPath != 0
+		cfg.Enabled = enabled != 0
+		// Mask API key
+		if len(cfg.APIKey) > 8 {
+			cfg.APIKey = cfg.APIKey[:4] + "****" + cfg.APIKey[len(cfg.APIKey)-4:]
+		} else if cfg.APIKey != "" {
+			cfg.APIKey = "****"
+		}
+		result[cfg.Provider] = cfg
+	}
+	return result, nil
+}
+
+// GetAnyValidProviderConfig returns the first saved provider config that has
+// both a non-empty API key and endpoint. Unlike GetAllProviderConfigs, the
+// returned key is NOT masked — suitable for sending to AI APIs.
+// Returns nil, nil if no valid config exists.
+func (s *Store) GetAnyValidProviderConfig() (*models.AIConfig, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled
+		FROM ai_provider_configs
+		WHERE api_key != '' AND endpoint != ''
+		ORDER BY provider LIMIT 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	if !rows.Next() {
+		return nil, nil
+	}
+
+	cfg := &models.AIConfig{}
+	var useFullPath, enabled int
+	if err := rows.Scan(&cfg.Provider, &cfg.Endpoint, &cfg.APIKey, &cfg.Model,
+		&useFullPath, &enabled); err != nil {
+		return nil, err
+	}
+	cfg.UseFullPath = useFullPath != 0
+	cfg.Enabled = enabled != 0
+	return cfg, nil
+}
+
+// ----- Internal helpers -----
+
+func (s *Store) queryRules(query string, args ...interface{}) ([]models.CheckRule, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRules(rows), nil
+}
+
+// scanRules scans rows into a slice of CheckRule.
+// Caller must close rows.
+func scanRules(rows *sql.Rows) []models.CheckRule {
+	rules := make([]models.CheckRule, 0)
+	for rows.Next() {
+		var r models.CheckRule
+		var filesJSON string
+		var enabled int
+		var createdAt, updatedAt string
+		err := rows.Scan(
+			&r.ID, &r.Name, &r.Category, &r.Severity,
+			&r.Description, &filesJSON, &r.Pattern, &r.Message,
+			&r.Suggestion, &r.BadExample, &r.GoodExample,
+			&enabled, &r.Source, &r.SourceDoc,
+			&createdAt, &updatedAt,
+		)
+		if err != nil {
+			continue
+		}
+		r.Enabled = enabled != 0
+		r.CreatedAt = createdAt
+		r.UpdatedAt = updatedAt
+		if filesJSON != "" && filesJSON != "null" {
+			json.Unmarshal([]byte(filesJSON), &r.Files)
+		}
+		rules = append(rules, r)
+	}
+	return rules
+}

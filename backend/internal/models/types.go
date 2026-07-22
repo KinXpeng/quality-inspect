@@ -106,6 +106,8 @@ type CheckRule struct {
 	Enabled     bool         `json:"enabled"`
 	Source      RuleSource   `json:"source"`
 	SourceDoc   string       `json:"sourceDoc,omitempty"`
+	CreatedAt   string       `json:"createdAt,omitempty"`
+	UpdatedAt   string       `json:"updatedAt,omitempty"`
 }
 
 // ---- 扫描结果 ----

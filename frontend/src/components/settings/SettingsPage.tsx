@@ -69,23 +69,97 @@ export default function SettingsPage() {
   useEffect(() => {
     (async () => {
       try {
-        const cfg = await api.getAIConfig()
-        if (cfg.provider) {
-          setConfig(prev => ({ ...prev, ...cfg }))
+        // 获取所有供应商的已保存配置
+        const allConfigs = await api.getAllProviderConfigs()
+        const providerIds = Object.keys(allConfigs)
+        if (providerIds.length > 0) {
+          // 自动选中第一个已配置的供应商，恢复其配置
+          const first = providerIds[0]
+          const savedCfg = allConfigs[first]
+          const presets = PROVIDERS.find(p => p.id === first)
+          setConfig(prev => ({
+            ...prev,
+            provider: first as AIConfig['provider'],
+            endpoint: savedCfg.endpoint || (presets ? presets.endpoint : ''),
+            model: savedCfg.model || (presets ? presets.model : ''),
+            apiKey: savedCfg.apiKey || '',
+            useFullPath: savedCfg.useFullPath || false,
+            enabled: savedCfg.enabled || false,
+          }))
+        } else {
+          // 没有任何已配置的供应商，使用默认值
+          try {
+            const cfg = await api.getAIConfig()
+            if (cfg.provider) {
+              setConfig(prev => ({ ...prev, ...cfg }))
+            }
+          } catch { /* ignore */ }
         }
-      } catch { /* ignore */ }
+      } catch {
+        // 兜底：走旧接口
+        try {
+          const cfg = await api.getAIConfig()
+          if (cfg.provider) {
+            setConfig(prev => ({ ...prev, ...cfg }))
+          }
+        } catch { /* ignore */ }
+      }
     })()
   }, [])
 
-  // 选择供应商时自动填充 endpoint 和 model（如果用户没改过）
-  const selectProvider = (id: string) => {
-    const presets = PROVIDERS.find(p => p.id === id)
-    setConfig(prev => ({
-      ...prev,
-      provider: id as AIConfig['provider'],
-      endpoint: id !== 'custom' && presets ? presets.endpoint : prev.endpoint,
-      model: id !== 'custom' && presets ? presets.model : prev.model,
-    }))
+  // 选择供应商时：
+  //   1. 如果是当前已选中的供应商，不执行任何操作
+  //   2. 先等待当前供应商的配置保存到数据库
+  //   3. 检查目标供应商是否配置过：已配置过的恢复配置，未配置过的清空
+  const selectProvider = async (id: string) => {
+    // 同供应商不处理
+    if (id === config.provider) return
+
+    // 等待当前配置保存完成，保证后续查询能拿到最新数据
+    try {
+      await api.saveAIConfig(config)
+    } catch {
+      // 保存失败不阻塞切换，继续尝试恢复目标配置
+    }
+
+    try {
+      // 查询所有已配置的供应商
+      const allConfigs = await api.getAllProviderConfigs()
+      const saved = allConfigs[id]
+      if (saved) {
+        // 该供应商之前已配置过 → 恢复配置
+        setConfig({
+          provider: id as AIConfig['provider'],
+          endpoint: saved.endpoint,
+          model: saved.model,
+          apiKey: saved.apiKey, // 脱敏 key，但能区分是否配过
+          useFullPath: saved.useFullPath || false,
+          enabled: saved.enabled || false,
+        })
+      } else {
+        // 该供应商从未配置过 → 使用预设默认值，清空 key
+        const presets = PROVIDERS.find(p => p.id === id)
+        setConfig({
+          provider: id as AIConfig['provider'],
+          endpoint: id !== 'custom' && presets ? presets.endpoint : '',
+          model: id !== 'custom' && presets ? presets.model : '',
+          apiKey: '',
+          useFullPath: false,
+          enabled: false,
+        })
+      }
+    } catch {
+      // 网络失败时兜底：使用预设默认值
+      const presets = PROVIDERS.find(p => p.id === id)
+      setConfig({
+        provider: id as AIConfig['provider'],
+        endpoint: id !== 'custom' && presets ? presets.endpoint : '',
+        model: id !== 'custom' && presets ? presets.model : '',
+        apiKey: '',
+        useFullPath: false,
+        enabled: false,
+      })
+    }
     setSaved(false)
   }
 
