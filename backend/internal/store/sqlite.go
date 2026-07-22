@@ -501,6 +501,18 @@ func (s *Store) SaveProviderConfig(provider string, cfg models.AIConfig) error {
 	return err
 }
 
+// DeleteProviderConfig removes a saved provider config by name.
+// Returns the number of rows deleted (0 if provider didn't exist, 1 if removed).
+func (s *Store) DeleteProviderConfig(provider string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`DELETE FROM ai_provider_configs WHERE provider = ?`, provider)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // GetAllProviderConfigs returns all saved provider configs (keys masked).
 func (s *Store) GetAllProviderConfigs() (map[string]*models.AIConfig, error) {
 	s.mu.RLock()
@@ -535,17 +547,19 @@ func (s *Store) GetAllProviderConfigs() (map[string]*models.AIConfig, error) {
 }
 
 // GetAnyValidProviderConfig returns the first saved provider config that has
-// both a non-empty API key and endpoint. Unlike GetAllProviderConfigs, the
-// returned key is NOT masked — suitable for sending to AI APIs.
+// both a non-empty API key and endpoint. Prioritizes enabled providers
+// so user-selected ones are picked over stale/test data. Unlike
+// GetAllProviderConfigs, the returned key is NOT masked.
 // Returns nil, nil if no valid config exists.
 func (s *Store) GetAnyValidProviderConfig() (*models.AIConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	// enabled DESC 让 enabled=1 的供应商排在最前，再按 provider 名字典序
 	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled
 		FROM ai_provider_configs
 		WHERE api_key != '' AND endpoint != ''
-		ORDER BY provider LIMIT 1`)
+		ORDER BY enabled DESC, provider LIMIT 1`)
 	if err != nil {
 		return nil, err
 	}

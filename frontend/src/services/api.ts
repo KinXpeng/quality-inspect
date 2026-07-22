@@ -170,6 +170,14 @@ export async function getAllProviderConfigs(): Promise<Record<string, AIConfig>>
   return r.providers || {}
 }
 
+// 删除指定供应商的已保存配置
+export async function deleteProviderConfig(name: string): Promise<{ message: string; provider: string }> {
+  return request<{ message: string; provider: string }>(
+    `/config/ai/provider/${encodeURIComponent(name)}`,
+    { method: 'DELETE' }
+  )
+}
+
 export async function testAIConnection(config: AIConfig): Promise<void> {
   return request('/config/ai/test', { method: 'POST', body: JSON.stringify(config) })
 }

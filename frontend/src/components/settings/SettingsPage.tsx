@@ -4,7 +4,7 @@ import * as api from '../../services/api'
 import type { AIConfig } from '../../types'
 import {
   Settings, Cpu, Key, Globe, Wifi, CheckCircle2, AlertCircle,
-  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter,
+  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus,
 } from 'lucide-react'
 import clsx from 'clsx'
 
@@ -14,6 +14,16 @@ const PROVIDERS: { id: string; label: string; icon: typeof Cpu; endpoint: string
   { id: 'openai', label: 'OpenAI', icon: Cpu, endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   { id: 'custom', label: '自定义', icon: Globe, endpoint: '', model: '' },
 ]
+
+// 从预设列表中根据 provider 名称查找默认配置
+const findProviderPreset = (id: string) => PROVIDERS.find(p => p.id === id)
+
+// 列出 provider 标签：已知 provider 用 label，否则直接显示 id（作为自定义名）
+const providerLabel = (id: string): string => {
+  const preset = findProviderPreset(id)
+  if (preset) return preset.label
+  return id
+}
 
 // 清洗后端返回的错误信息：移除可能泄漏的 API key / 内部 token
 function sanitizeError(raw: string): string {
@@ -65,6 +75,20 @@ export default function SettingsPage() {
   const [modelListError, setModelListError] = useState('')
   const lastFetchedKey = useRef('')
 
+  // 自定义供应商管理
+  const [allProviderIds, setAllProviderIds] = useState<string[]>([])
+  const [newProviderName, setNewProviderName] = useState('')
+
+  // 加载所有已保存的供应商（用于显示已保存的自定义供应商列表）
+  const refreshAllProviders = async () => {
+    try {
+      const allConfigs = await api.getAllProviderConfigs()
+      setAllProviderIds(Object.keys(allConfigs))
+    } catch {
+      // ignore
+    }
+  }
+
   // 加载现有配置
   useEffect(() => {
     (async () => {
@@ -72,6 +96,7 @@ export default function SettingsPage() {
         // 获取所有供应商的已保存配置
         const allConfigs = await api.getAllProviderConfigs()
         const providerIds = Object.keys(allConfigs)
+        setAllProviderIds(providerIds)
         if (providerIds.length > 0) {
           // 自动选中第一个已配置的供应商，恢复其配置
           const first = providerIds[0]
@@ -163,6 +188,49 @@ export default function SettingsPage() {
     setSaved(false)
   }
 
+  // 添加自定义供应商：填入名称后切到该供应商并聚焦到 endpoint 输入
+  const addCustomProvider = () => {
+    const name = newProviderName.trim()
+    if (!name) return
+    if (PROVIDERS.find(p => p.id === name) || allProviderIds.includes(name)) {
+      // 已存在，直接选中
+      setNewProviderName('')
+      selectProvider(name)
+      return
+    }
+    // 切到新供应商：清空 endpoint/model/apiKey，由用户填写
+    setConfig({
+      provider: name,
+      endpoint: '',
+      model: '',
+      apiKey: '',
+      useFullPath: false,
+      enabled: false,
+    })
+    setAllProviderIds([...allProviderIds, name])
+    setNewProviderName('')
+    setSaved(false)
+  }
+
+  // 删除已保存的自定义供应商（带确认）
+  const handleDeleteProvider = async (name: string) => {
+    if (!confirm(`确认删除供应商 "${name}" 的配置？\n该操作会从数据库删除该供应商的所有设置，且不可恢复。`)) {
+      return
+    }
+    try {
+      await api.deleteProviderConfig(name)
+      // 从本地列表中移除
+      setAllProviderIds(allProviderIds.filter(id => id !== name))
+      // 如果删除的是当前选中的，切换到 deepseek
+      if (config.provider === name) {
+        const firstPreset = 'deepseek'
+        selectProvider(firstPreset)
+      }
+    } catch (err: any) {
+      alert('删除失败：' + (err?.message || '未知错误'))
+    }
+  }
+
   const handleSave = async () => {
     setLoading(true)
     setSaveError('')
@@ -245,6 +313,64 @@ export default function SettingsPage() {
               </button>
             ))}
           </div>
+          {/* 已保存的自定义供应商（不在 PROVIDERS 列表里的） */}
+          {allProviderIds.filter(id => !PROVIDERS.find(p => p.id === id)).length > 0 && (
+            <div className="mt-3">
+              <div className="text-[11px] text-surface-500 mb-1.5 dark:text-surface-400">已保存的自定义供应商</div>
+              <div className="flex flex-wrap gap-1.5">
+                {allProviderIds
+                  .filter(id => !PROVIDERS.find(p => p.id === id))
+                  .map(id => (
+                    <div
+                      key={id}
+                      className={clsx(
+                        'flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-md text-[11px] font-medium border',
+                        config.provider === id
+                          ? 'border-brand-500 bg-brand-50 text-brand-700 dark:border-brand-400 dark:bg-brand-900/30'
+                          : 'border-surface-200 text-surface-600 dark:border-surface-700 dark:text-surface-400'
+                      )}
+                    >
+                      <button
+                        onClick={() => selectProvider(id)}
+                        className="flex items-center gap-1 hover:opacity-80"
+                      >
+                        <Globe size={11} />
+                        {providerLabel(id)}
+                      </button>
+                      <button
+                        onClick={() => handleDeleteProvider(id)}
+                        title="删除该供应商配置"
+                        className="ml-0.5 p-0.5 rounded text-surface-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+          {/* 添加自定义供应商入口 */}
+          <div className="mt-3 flex items-center gap-2">
+            <input
+              type="text"
+              value={newProviderName}
+              onChange={e => setNewProviderName(e.target.value)}
+              placeholder="新供应商名称（支持任意 OpenAI 兼容 API）"
+              className="input flex-1 text-xs"
+            />
+            <button
+              type="button"
+              onClick={addCustomProvider}
+              disabled={!newProviderName.trim()}
+              className="btn btn-sm btn-secondary"
+            >
+              <Plus size={12} />
+              添加
+            </button>
+          </div>
+          <p className="text-[11px] text-surface-400 mt-1 dark:text-surface-500">
+            提示：自定义供应商的 endpoint 和 model 由你填写并保存到数据库，复用时自动加载
+          </p>
         </div>
 
         {/* API 地址 */}

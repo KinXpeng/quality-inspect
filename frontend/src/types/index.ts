@@ -5,7 +5,12 @@
 // ---- AI 配置 ----
 
 export interface AIConfig {
-  provider: 'openai' | 'deepseek' | 'glm' | 'custom'
+  /**
+   * 供应商标识：可以是预设的 openai/deepseek/glm，也可以是任意自定义名称
+   * （如 "ollama-local"、"anthropic-prod"、"qwen-turbo" 等）
+   * 该名称作为 ai_provider_configs 表的主键，存储用户的所有配置
+   */
+  provider: string
   endpoint: string
   apiKey: string
   model: string

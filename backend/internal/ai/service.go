@@ -52,7 +52,7 @@ type chatResponse struct {
 	} `json:"choices"`
 }
 
-type aiViolation struct {
+type AIViolation struct {
 	RuleID     string  `json:"ruleId"`
 	RuleName   string  `json:"ruleName,omitempty"`
 	Line       int     `json:"line"`
@@ -65,7 +65,7 @@ type aiViolation struct {
 }
 
 type aiResult struct {
-	Violations []aiViolation `json:"violations"`
+	Violations []AIViolation `json:"violations"`
 }
 
 // ---- public API ----
@@ -84,7 +84,7 @@ func (s *Service) TestConnection() error {
 // AnalyzeWithRules sends code + rules to AI and returns structured violations
 func (s *Service) AnalyzeWithRules(
 	filePath string, language string, code string, rules []models.CheckRule, maxLines int,
-) ([]aiViolation, error) {
+) ([]AIViolation, error) {
 	if len(code) > maxLines*200 {
 		code = code[:maxLines*200]
 	}
@@ -348,7 +348,7 @@ func inferPatternFallback(text string) string {
 }
 
 // OptimizeRules sends raw MD documentation to AI and returns structured CheckRules
-func (s *Service) OptimizeRules(mdContent string, docName string) ([]aiViolation, error) {
+func (s *Service) OptimizeRules(mdContent string, docName string) ([]AIViolation, error) {
 	// 限制 MD 长度避免 prompt 过大
 	if len(mdContent) > 6000 {
 		mdContent = mdContent[:6000] + "\n\n...(truncated)"
@@ -643,7 +643,7 @@ func extractStreamContent(body []byte) string {
 
 // parseAIResponse extracts JSON from AI response (may be wrapped in markdown).
 // It also attempts to repair truncated JSON by adding missing closing brackets.
-func parseAIResponse(raw string) ([]aiViolation, error) {
+func parseAIResponse(raw string) ([]AIViolation, error) {
 	original := raw
 
 	// 1. Strip markdown code blocks if present
@@ -812,8 +812,8 @@ func tryRepairJSON(s string) string {
 }
 
 // extractViolationsFallback tries to parse individual violation objects from a broken JSON response.
-func extractViolationsFallback(raw string) []aiViolation {
-	var violations []aiViolation
+func extractViolationsFallback(raw string) []AIViolation {
+	var violations []AIViolation
 	// Look for objects inside the "violations" array
 	start := strings.Index(raw, `"violations"`)
 	if start < 0 {
@@ -834,7 +834,7 @@ func extractViolationsFallback(raw string) []aiViolation {
 			break
 		}
 		objStr := raw[objStart : objStart+objEnd+1]
-		var v aiViolation
+		var v AIViolation
 		if err := json.Unmarshal([]byte(objStr), &v); err == nil {
 			if v.RuleID != "" {
 				violations = append(violations, v)
@@ -852,76 +852,119 @@ func extractViolationsFallback(raw string) []aiViolation {
 
 // buildAnalysisPrompt constructs the prompt for AI code analysis
 // buildAnalysisPrompt constructs the prompt for AI code analysis.
-// Uses Chinese to ask for clear, detailed explanations.
+// Uses Chinese, requires specific evidence for each violation, and includes
+// anti-false-positive guidelines to prevent the AI from misclassifying clean code.
 func buildAnalysisPrompt(filePath string, language string, code string, rules []models.CheckRule) string {
 	var buf strings.Builder
 
-	buf.WriteString("你是一位资深的代码质量审查工程师。请仔细阅读以下代码文件，依据给出的规则检查违规情况。\n\n")
-	buf.WriteString(fmt.Sprintf("文件: %s\n", filePath))
+	buf.WriteString("你是一位严谨的代码质量审查工程师。你的核心职责是：\n")
+	buf.WriteString("**只报告真实存在的违规，宁可漏报也不要误报**。\n")
+	buf.WriteString("每一次误报都会浪费开发者的时间，损害工具的可信度。\n\n")
+
+	buf.WriteString(fmt.Sprintf("待审查文件: %s\n", filePath))
 	if language != "" {
 		buf.WriteString(fmt.Sprintf("语言: %s\n", language))
 	}
-	buf.WriteString("\n## 待检查的规则\n\n")
-	buf.WriteString("以下是本次扫描要检查的所有规则（按规则 ID 列出）：\n\n")
+
+	buf.WriteString("\n## 审查规则\n\n")
+	buf.WriteString("以下是本次扫描要应用的规则，每条规则都有明确的检查目标和违规特征：\n\n")
 
 	for _, rule := range rules {
-		buf.WriteString(fmt.Sprintf("### [%s] %s (严重度: %s)\n", rule.ID, rule.Name, rule.Severity))
+		buf.WriteString(fmt.Sprintf("### 规则 [%s] — %s\n", rule.ID, rule.Name))
+		buf.WriteString(fmt.Sprintf("严重度: %s\n", rule.Severity))
 		if rule.Description != "" {
-			buf.WriteString(fmt.Sprintf("- 规则说明: %s\n", rule.Description))
-		}
-		if rule.Suggestion != "" {
-			buf.WriteString(fmt.Sprintf("- 修复建议: %s\n", rule.Suggestion))
+			buf.WriteString(fmt.Sprintf("检查目标: %s\n", rule.Description))
 		}
 		if rule.BadExample != "" {
-			buf.WriteString(fmt.Sprintf("- 违规示例: %s\n", rule.BadExample))
+			buf.WriteString(fmt.Sprintf("**违规特征**: %s\n", rule.BadExample))
 		}
 		if rule.GoodExample != "" {
-			buf.WriteString(fmt.Sprintf("- 正确示例: %s\n", rule.GoodExample))
+			buf.WriteString(fmt.Sprintf("**正确做法**: %s\n", rule.GoodExample))
 		}
-		if rule.Pattern != "" {
-			buf.WriteString(fmt.Sprintf("- 正则模式提示: %s\n", rule.Pattern))
+		if rule.Suggestion != "" {
+			buf.WriteString(fmt.Sprintf("修复建议: %s\n", rule.Suggestion))
 		}
 		buf.WriteString("\n")
 	}
 
-	buf.WriteString("## 待检查的代码\n\n")
+	buf.WriteString("## 待审查的代码\n\n")
 	buf.WriteString(fmt.Sprintf("```%s\n", safeLanguage(language)))
 	buf.WriteString(code)
 	buf.WriteString("\n```\n\n")
 
-	buf.WriteString(`## 审查要求
+	buf.WriteString(`## 关键审查原则（务必严格遵守，避免误判）
 
-1. **逐条对照检查**：对上面列出的每条规则，仔细检查代码中是否存在违反
-2. **只报告真实违规**：只报告你在代码中能实际看到的违规，不要猜测
-3. **完整理解上下文**：不要被代码表面模式迷惑，要理解其语义和上下文
-4. **可执行的具体建议**：每个违规必须给出具体可执行的修复建议
-5. **行号必须准确**：line 字段必须是代码中违规所在行的实际行号
+### 1. 证据要求（最重要）
+**对每条违规，你必须能回答以下问题**：
+- 这一行具体哪段代码（变量名 / 函数名 / 行号）违反了规则？
+- 规则描述中的"违规特征"是什么？这段代码如何匹配该特征？
+- 为什么你认为这是违规而不是正确做法？
 
-## 输出格式
+如果不能给出具体答案，**不要报告**。
+
+### 2. 误报高发区（务必小心）
+
+**【命名规范类规则】**
+- "禁止拼音/中文/中英混合"类规则：
+  - 常见英文单词（route, ref, user, name, list, data, error, info, request, response, next, tick, computed, watch, props, state, ref, mounted, unmounted）**不是拼音**，是标准英文
+  - 框架 API 名（useRoute, useRouter, ref, onMounted, nextTick, createRouter, push, replace）**不是违规**
+  - 第三方库名（import, export, defineProps, defineEmits, createApp）**不是违规**
+  - **只有** 看起来像拼音（yonghu, shijian, mima）或中文（用户, 时间, 密码）的命名才算违规
+  - 驼峰命名（userName, getUserList, handleClick, isLoading）**是标准英文命名**，不要报违规
+  - 下划线命名（user_name, max_page_size）**虽然不规范但不是"中文/拼音"**，如果规则只是禁止中文/拼音，不要报
+
+**【注释规范类规则】**
+- 注释**存在**即可，不要因为风格（如 // 还是 /** */）判断为违规除非规则明确要求
+- "缺少注释"类规则：检查函数/类等**确实没有**任何注释才算违规
+
+**【方法定义类规则】**
+- "禁止 function 声明"：检查的是 function 关键字声明的函数（function foo() {}），不是箭头函数（const foo = () => {}）
+- 库/框架调用（如 v-for、v-if）**不是 function 声明**
+
+**【代码风格类规则】**
+- "使用 const 替代 let"：let 用于变量会改变的情况（如循环计数器、状态变量）**不算违规**
+- "使用 === 替代 =="：检查严格相等时，== 确实是违规
+
+### 3. 报告格式要求
+
+- **ruleId**: 必须从上面规则列表中**精确选取**，不要编造
+- **line**: 必须是代码中违规所在的实际行号（从 1 开始）
+- **severity**: 使用规则列表中标注的严重度
+- **message**: 用中文，**具体说明**："哪个变量/函数/类、为什么是违规"
+- **suggestion**: 用中文，**给出具体改法**（最好附上正确代码示例）
+- **code**: 必须是该行的**完整原文**，不要省略
+- **confidence**: 你对该违规的把握程度
+  - **0.9-1.0**: 非常确定（必须报告）
+  - **0.7-0.9**: 较确定（报告）
+  - **0.6-0.7**: 可能（**谨慎报告**，给出具体理由）
+  - **<0.6**: 不确定（**不报告**）
+
+### 4. 输出格式
 
 只输出 JSON，不要任何 markdown 包装或解释文字：
 
 {
   "violations": [
     {
-      "ruleId": "对应规则的 ID（必须从上面的规则列表中选取）",
-      "line": 违规所在行号（从 1 开始）,
-      "severity": "error|warning|info|hint（根据规则严重度）",
-      "message": "中文清晰描述：明确指出这条违规是什么、为什么是违规",
-      "suggestion": "中文具体修复建议：开发者可以直接照着改，最好附上正确代码示例",
+      "ruleId": "从规则列表精确选取",
+      "line": 实际行号,
+      "severity": "error|warning|info|hint",
+      "message": "中文，具体说明：哪个变量/函数、为什么违规",
+      "suggestion": "中文，给出具体改法，最好附正确代码",
       "confidence": 0.95,
-      "code": "违规的那行代码原文（用于前端展示）"
+      "code": "该行代码原文"
     }
   ]
 }
 
-## 注意事项
+### 5. 最终自检
 
-- **message 字段必须用中文**，清晰说明"这条规则是什么"+"代码哪里违反了"
-- **suggestion 字段必须用中文**，给出可操作的修复步骤，最好附正确代码示例
-- **confidence 字段**: 0.9+ 表示明确违规，0.5-0.8 表示可能违规
-- 如果代码完全符合所有规则，输出空数组: {"violations": []}
-- 不要包含任何代码中没有的违规，不要重复报告同一违规
+输出前请自检：
+- 我列出的每条违规，是否能用一句话清楚说明"代码 X 处 Y 违反了 Z 规则"？
+- 我是否给 framework/库的合法用法判了违规？
+- 我是否对正确的英文命名判了拼音违规？
+
+如果有任何不肯定的，**降低 confidence 或删除该项**。
 `)
 
 	return buf.String()

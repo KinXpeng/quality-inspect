@@ -65,8 +65,6 @@ export default function ScannerPage() {
   const [collapsedCats, setCollapsedCats] = useState<Set<string>>(new Set())
   const [selectedProfileId, setSelectedProfileId] = useState('')
   const [showConfirm, setShowConfirm] = useState(false)
-  // AI 智能检测默认开启 — 用 AI 验证和增强正则结果，避免生硬匹配
-  const [useAI, setUseAI] = useState(true)
 
   useEffect(() => {
     loadProfiles()
@@ -160,11 +158,9 @@ export default function ScannerPage() {
     if (!project) return
     setShowConfirm(false)
     const ruleIds = Array.from(selectedRuleIds)
-    if (useAI) {
-      await scanAI(project.path, ruleIds.length > 0 ? ruleIds : undefined, selectedProfileId || undefined)
-    } else {
-      await scan(project.path, ruleIds.length > 0 ? ruleIds : undefined, selectedProfileId || undefined)
-    }
+    // 后端统一为 AI 智能扫描，自动根据规则动态化生成 prompt，
+    // 避免普通正则模式的生硬匹配和误判
+    await scan(project.path, ruleIds.length > 0 ? ruleIds : undefined, selectedProfileId || undefined)
   }
 
   // Load quality report when scan completes
@@ -489,29 +485,16 @@ export default function ScannerPage() {
             </span>
           </div>
 
-          {/* AI 模式切换 */}
-          <button
-            onClick={() => setUseAI(!useAI)}
-            className={clsx(
-              'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all',
-              useAI
-                ? 'bg-purple-50 border-purple-300 text-purple-700 dark:bg-purple-900/30 dark:border-purple-400 dark:text-purple-400'
-                : 'bg-surface-50 border-surface-200 text-surface-500 dark:bg-surface-800 dark:border-surface-700 dark:text-surface-400'
-            )}
-          >
-            <Sparkles size={14} className={useAI ? 'animate-pulse-soft' : ''} />
-            {useAI ? 'AI 智能检测' : '规则匹配'}
-          </button>
+          {/* AI 模式标识（统一为 AI 智能扫描） */}
+          <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border bg-purple-50 border-purple-300 text-purple-700 dark:bg-purple-900/30 dark:border-purple-400 dark:text-purple-400">
+            <Sparkles size={14} className="animate-pulse-soft" />
+            AI 智能扫描
+          </span>
 
           <button
             onClick={handleScan}
             disabled={isScanning}
-            className={clsx(
-              'btn',
-              useAI
-                ? 'bg-purple-600 text-white hover:bg-purple-700'
-                : 'bg-brand-600 text-white hover:bg-brand-700'
-            )}
+            className="btn bg-purple-600 text-white hover:bg-purple-700"
           >
             <Zap size={18} />
             确认并扫描
@@ -641,51 +624,29 @@ export default function ScannerPage() {
                 </div>
               </div>
 
-              {/* === AI 检测开关 === */}
-              <label
-                className={clsx(
-                  'flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-all select-none',
-                  useAI
-                    ? 'bg-purple-50 border-purple-400 dark:bg-purple-900/20 dark:border-purple-500'
-                    : 'bg-surface-50 border-surface-200 hover:border-surface-300 dark:bg-surface-800 dark:border-surface-700 dark:hover:border-surface-600'
-                )}
-              >
-                <div className={clsx(
-                  'flex-shrink-0 w-10 h-6 rounded-full relative transition-colors mt-0.5',
-                  useAI ? 'bg-purple-600' : 'bg-surface-300 dark:bg-surface-600'
-                )}>
-                  <span className={clsx(
-                    'absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform',
-                    useAI ? 'translate-x-[18px]' : 'translate-x-[2px]'
-                  )} />
+              {/* === AI 智能检测说明（统一启用，不可关闭） === */}
+              <div className="flex items-start gap-3 p-3.5 rounded-lg border bg-purple-50 border-purple-400 dark:bg-purple-900/20 dark:border-purple-500">
+                <div className="flex-shrink-0 w-10 h-6 rounded-full relative transition-colors mt-0.5 bg-purple-600">
+                  <span className="absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform translate-x-[18px]" />
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <Sparkles size={13} className={useAI ? 'text-purple-600 dark:text-purple-400' : 'text-surface-400'} />
-                    <span className={clsx(
-                      'text-sm font-medium',
-                      useAI ? 'text-purple-700 dark:text-purple-300' : 'text-surface-700 dark:text-surface-300'
-                    )}>
-                      使用 AI 增强检测
+                    <Sparkles size={13} className="text-purple-600 dark:text-purple-400" />
+                    <span className="text-sm font-medium text-purple-700 dark:text-purple-300">
+                      AI 智能扫描（已启用）
                     </span>
                   </div>
                   <p className="text-xs text-surface-400 mt-0.5 dark:text-surface-500 leading-relaxed">
-                    AI 将优化自定义规则的匹配模式，并结合规则描述与代码上下文，
-                    智能识别违规项并提供精准修复建议，避免死板的正则误报。
+                    根据每条规则动态化生成 AI 提示词，AI 智能判断违规、给出具体证据和修复建议，
+                    避免普通正则的生硬匹配和误报。
                   </p>
-                  {useAI && selectedRulesBreakdown.custom > 0 && (
+                  {selectedRulesBreakdown.custom > 0 && (
                     <p className="text-[11px] text-purple-600 dark:text-purple-400 mt-1 font-medium">
-                      AI 将智能优化 {selectedRulesBreakdown.custom} 条自定义规则的检测模式
+                      AI 将对 {selectedRulesBreakdown.custom} 条自定义规则进行智能识别
                     </p>
                   )}
                 </div>
-                <input
-                  type="checkbox"
-                  checked={useAI}
-                  onChange={e => setUseAI(e.target.checked)}
-                  className="sr-only"
-                />
-              </label>
+              </div>
 
               {/* 检查方案 */}
               {selectedProfileId && (
@@ -698,15 +659,13 @@ export default function ScannerPage() {
                 </div>
               )}
 
-              {/* AI 已启用简短提示 */}
-              {useAI && (
-                <div className="flex items-start gap-2 p-2.5 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800">
-                  <Sparkles size={14} className="text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5 animate-pulse-soft" />
-                  <div className="text-xs text-purple-700 dark:text-purple-400">
-                    AI 将在正则初筛后对热点文件进行 <strong>智能复核</strong>，提供上下文感知的分析结果
-                  </div>
+              {/* AI 智能扫描说明（统一启用） */}
+              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800">
+                <Sparkles size={14} className="text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5 animate-pulse-soft" />
+                <div className="text-xs text-purple-700 dark:text-purple-400">
+                  AI 将基于<strong>每条规则动态生成审查 prompt</strong>，对文件进行<strong>上下文感知的智能识别</strong>，避免生硬正则的误报
                 </div>
-              )}
+              </div>
 
               {/* 未选规则警告 */}
               {selectedRulesBreakdown.total === 0 && !selectedProfileId && (
@@ -718,12 +677,12 @@ export default function ScannerPage() {
                 </div>
               )}
 
-              {/* 自定义规则提示 */}
-              {selectedRulesBreakdown.custom > 0 && !useAI && (
+              {/* 自定义规则提示 — AI 已默认启用，不再需要"建议开启"的提示 */}
+              {selectedRulesBreakdown.custom > 0 && (
                 <div className="flex items-start gap-2 p-3 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800">
                   <FileCode size={16} className="text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5" />
                   <div className="text-xs text-purple-700 dark:text-purple-400">
-                    已包含 <strong>{selectedRulesBreakdown.custom}</strong> 条自定义规则。建议开启「AI 增强检测」以获得更精准的匹配。
+                    已包含 <strong>{selectedRulesBreakdown.custom}</strong> 条自定义规则，AI 将根据规则描述智能识别违规。
                   </div>
                 </div>
               )}
@@ -734,14 +693,9 @@ export default function ScannerPage() {
               <button onClick={() => setShowConfirm(false)} className="btn btn-secondary">
                 返回修改
               </button>
-              <button onClick={handleConfirmScan} className={clsx(
-                'btn',
-                useAI
-                  ? 'bg-purple-600 text-white hover:bg-purple-700'
-                  : 'bg-brand-600 text-white hover:bg-brand-700'
-              )}>
+              <button onClick={handleConfirmScan} className="btn bg-purple-600 text-white hover:bg-purple-700">
                 <Zap size={16} />
-                {useAI ? '开始 AI 检测' : '开始扫描'}
+                开始 AI 智能扫描
               </button>
             </div>
           </div>

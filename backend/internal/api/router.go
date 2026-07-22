@@ -112,6 +112,7 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/config/ai/test", r.handleAIConfigTest)
 	r.mux.HandleFunc("/api/config/ai/models", r.handleAIConfigModels)
 	r.mux.HandleFunc("/api/config/ai/providers", r.handleAIConfigProviders)
+	r.mux.HandleFunc("/api/config/ai/provider/", r.handleAIConfigProviderByID)
 	r.mux.HandleFunc("/api/scan", r.handleScan)
 	r.mux.HandleFunc("/api/scan/ai", r.handleAIScan)
 	r.mux.HandleFunc("/api/scan/progress", r.handleScanProgress)
@@ -250,25 +251,9 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 	}
 
 	// 兜底 endpoint
-	if aiCfg.Endpoint == "" {
-		switch aiCfg.Provider {
-		case "deepseek":
-			aiCfg.Endpoint = "https://api.deepseek.com"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "deepseek-v4-flash"
-			}
-		case "glm":
-			aiCfg.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "glm-4-flash"
-			}
-		case "openai":
-			aiCfg.Endpoint = "https://api.openai.com/v1"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "gpt-4o-mini"
-			}
-		}
-	}
+	// AI 配置从数据库读取，不再有内置默认值
+		// 如果 endpoint 或 model 缺失，应由前端在保存前校验
+		// 后端不假设任何特定 provider 的默认值
 
 	svc := ai.NewService(*aiCfg)
 	violations, err := svc.OptimizeRules(request.Content, request.Name)
@@ -539,25 +524,9 @@ func (r *Router) handleRegeneratePatterns(w http.ResponseWriter, req *http.Reque
 			return
 		}
 	}
-	if aiCfg.Endpoint == "" {
-		switch aiCfg.Provider {
-		case "deepseek":
-			aiCfg.Endpoint = "https://api.deepseek.com"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "deepseek-v4-flash"
-			}
-		case "glm":
-			aiCfg.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "glm-4-flash"
-			}
-		case "openai":
-			aiCfg.Endpoint = "https://api.openai.com/v1"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "gpt-4o-mini"
-			}
-		}
-	}
+	// AI 配置从数据库读取，不再有内置默认值
+		// 如果 endpoint 或 model 缺失，应由前端在保存前校验
+		// 后端不假设任何特定 provider 的默认值
 
 	// 找出所有 Pattern 为空的自定义规则
 	customRules, err := r.store.GetCustomRules()
@@ -637,7 +606,7 @@ func (r *Router) handleUpdateRule(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
-// POST /api/scan
+// POST /api/scan — AI 智能扫描（统一入口，移除普通正则模式，全部走 AI 智能判断）
 func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 	if req.Method != "POST" {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -655,145 +624,291 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Resolve to absolute path so relative paths work too
-	absPath, err := filepath.Abs(scanReq.ProjectPath)
+	// 加载所有可用的 AI provider，按 enabled 优先 + provider 名排序
+	allCfgs, err := r.store.GetAllProviderConfigs()
 	if err != nil {
-		absPath = scanReq.ProjectPath
-	}
-
-	// Validate path exists
-	info, err := os.Stat(absPath)
-	if err != nil {
-		writeError(w, http.StatusBadRequest,
-			fmt.Sprintf("项目路径不存在或无法访问: %s。请使用完整的绝对路径。", absPath))
+		writeError(w, http.StatusInternalServerError, "Failed to load AI configs: "+err.Error())
 		return
 	}
-	if !info.IsDir() {
-		writeError(w, http.StatusBadRequest, "路径不是一个目录: "+absPath)
+	// 把已配置的 provider 名称按优先级排序
+	providerNames := make([]string, 0, len(allCfgs))
+	for name, c := range allCfgs {
+		if c != nil && c.Endpoint != "" {
+			providerNames = append(providerNames, name)
+		}
+	}
+	sort.Slice(providerNames, func(i, j int) bool {
+		ci, cj := allCfgs[providerNames[i]], allCfgs[providerNames[j]]
+		if ci.Enabled != cj.Enabled {
+			return ci.Enabled
+		}
+		return providerNames[i] < providerNames[j]
+	})
+	// 拿未脱敏的真实 key（GetAllProviderConfigs 返回的 key 是 **** 形式）
+	unmaskedCfgs := make([]*models.AIConfig, 0, len(providerNames))
+	for _, name := range providerNames {
+		full, err := r.store.GetProviderConfig(name)
+		if err == nil && full != nil && full.APIKey != "" {
+			unmaskedCfgs = append(unmaskedCfgs, full)
+		}
+	}
+	if len(unmaskedCfgs) == 0 {
+		// 兜底：尝试旧版 ai_config
+		aiCfg, err := r.store.GetAIConfig()
+		if err != nil || aiCfg == nil || aiCfg.APIKey == "" {
+			writeError(w, http.StatusBadRequest, "AI 配置未完成，请先在设置页面配置 AI 模型")
+			return
+		}
+		unmaskedCfgs = append(unmaskedCfgs, aiCfg)
+	}
+
+	// 首个 provider 作为初始 config（同时也校验）
+	aiCfg := unmaskedCfgs[0]
+	if msg := detectAnthropicEndpoint(aiCfg.Endpoint); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	absPath, err := filepath.Abs(scanReq.ProjectPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid project path: "+err.Error())
+		return
+	}
+	info, err := os.Stat(absPath)
+	if err != nil || !info.IsDir() {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("项目路径不存在或不是目录: %s", absPath))
 		return
 	}
 
 	startTime := time.Now()
 
-	// Scan files
-	fileList, err := scanner.ScanFiles(absPath, scanReq.FileFilter)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to scan files: "+err.Error())
-		return
-	}
-
-	// Get applicable rules
+	// 加载规则
 	var applicableRules []models.CheckRule
 	builtinRules, err := r.store.GetBuiltinRules()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to load rules: "+err.Error())
 		return
 	}
-
-	// 从后端持久化存储加载自定义规则
 	customRules, err := r.store.GetCustomRules()
 	if err != nil {
 		customRules = nil
 	}
 
-	if len(scanReq.RuleIDs) > 0 {
-		// Filter by specified rule IDs (check both builtin and stored custom rules)
-		ruleIDSet := make(map[string]bool)
-		for _, id := range scanReq.RuleIDs {
-			ruleIDSet[id] = true
-		}
-		for _, rule := range builtinRules {
-			if ruleIDSet[rule.ID] {
-				applicableRules = append(applicableRules, rule)
-			}
-		}
-		for _, rule := range customRules {
-			if ruleIDSet[rule.ID] {
-				applicableRules = append(applicableRules, rule)
-			}
-		}
-	} else if scanReq.ProfileID != "" {
-		// Use profile
-		r.mu.RLock()
-		profile, exists := r.profileStore[scanReq.ProfileID]
-		r.mu.RUnlock()
+	ruleIDSet := make(map[string]bool)
+	for _, id := range scanReq.RuleIDs {
+		ruleIDSet[id] = true
+	}
+	hasFilter := len(ruleIDSet) > 0
 
-		if exists {
-			ruleIDSet := make(map[string]bool)
-			for _, id := range profile.RuleIDs {
-				ruleIDSet[id] = true
-			}
-
-			checkRule := func(rule models.CheckRule) {
-				if !ruleIDSet[rule.ID] {
-					return
-				}
-				// Apply category filter
-				if len(profile.CategoryFilter) > 0 {
-					found := false
-					for _, cat := range profile.CategoryFilter {
-						if cat == rule.Category {
-							found = true
-							break
-						}
-					}
-					if !found {
-						return
-					}
-				}
-				// Apply severity filter
-				if len(profile.SeverityFilter) > 0 {
-					found := false
-					for _, sev := range profile.SeverityFilter {
-						if sev == rule.Severity {
-							found = true
-							break
-						}
-					}
-					if !found {
-						return
-					}
-				}
-				applicableRules = append(applicableRules, rule)
-			}
-
-			for _, rule := range builtinRules {
-				checkRule(rule)
-			}
-			for _, rule := range customRules {
-				checkRule(rule)
-			}
-		} else {
-			applicableRules = builtinRules
-			applicableRules = append(applicableRules, customRules...)
+	for _, rule := range builtinRules {
+		if !hasFilter || ruleIDSet[rule.ID] {
+			applicableRules = append(applicableRules, rule)
 		}
-	} else {
-		// Use all builtin + custom rules
-		applicableRules = builtinRules
-		applicableRules = append(applicableRules, customRules...)
+	}
+	for _, rule := range customRules {
+		if !hasFilter || ruleIDSet[rule.ID] {
+			applicableRules = append(applicableRules, rule)
+		}
 	}
 
-	// Run checks
-	engine := checker.NewEngine(applicableRules)
+	if len(applicableRules) == 0 {
+		writeError(w, http.StatusBadRequest, "未选择任何规则")
+		return
+	}
+
+	// 扫描文件
+	fileList, err := scanner.ScanFiles(absPath, scanReq.FileFilter)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to scan files: "+err.Error())
+		return
+	}
+
+	// AI 服务实例：保留多个 provider，第一个失败时 fallback 到下一个
+	type providerEntry struct {
+		name string
+		svc  *ai.Service
+	}
+	providers := make([]providerEntry, 0, len(unmaskedCfgs))
+	for _, c := range unmaskedCfgs {
+		cp := *c
+		providers = append(providers, providerEntry{
+			name: c.Provider,
+			svc:  ai.NewService(cp),
+		})
+	}
+	if len(providers) == 0 {
+		writeError(w, http.StatusInternalServerError, "未找到可用的 AI provider 配置")
+		return
+	}
+
+	// 用正则做快速预筛（只筛出有 Pattern 的规则），找出可能有问题 的文件
+	regexRules := make([]models.CheckRule, 0, len(applicableRules))
+	for _, rule := range applicableRules {
+		if rule.Pattern != "" && rule.Enabled {
+			regexRules = append(regexRules, rule)
+		}
+	}
+
+	engine := checker.NewEngine(regexRules)
 	engine.OnProgress = func(ev checker.ProgressEvent) {
 		r.progressBus.Publish(ev)
 	}
-	issues, fileReports := engine.RunChecks(absPath, fileList.Files, applicableRules)
+	// 关键：捕获 regex 找到的问题作为基线（防止 AI 审查失败/超时/返回空 时丢失结果）
+	regexIssues, fileReports := engine.RunChecks(absPath, fileList.Files, regexRules)
+	log.Printf("[AI SCAN] Regex pre-filter found %d issues across %d files", len(regexIssues), len(fileReports))
+
+	// 决定 AI 审查范围
+	customOnlyRules := 0
+	for _, rule := range applicableRules {
+		if rule.Pattern == "" {
+			customOnlyRules++
+		}
+	}
+
+	// 决定 AI 审查范围：按问题数降序，只看 top N 个文件，避免对 73+ 文件逐个 AI 调用导致扫描耗时长
+	maxAIFiles := 15
+	if customOnlyRules > 0 {
+		// 有自定义无 Pattern 规则：扩大审查范围（这些规则需要 AI 语义分析）
+		maxAIFiles = 20
+	}
+	type fileWithCount struct {
+		report models.FileReport
+		count  int
+	}
+	candidates := make([]fileWithCount, 0, len(fileReports))
+	for _, fr := range fileReports {
+		if fr.IssuesFound > 0 || customOnlyRules > 0 {
+			candidates = append(candidates, fileWithCount{fr, fr.IssuesFound})
+		}
+	}
+	// 按问题数降序
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].count > candidates[j].count
+	})
+	if len(candidates) > maxAIFiles {
+		candidates = candidates[:maxAIFiles]
+	}
+	filesToReview := make([]models.FileReport, len(candidates))
+	for i, c := range candidates {
+		filesToReview[i] = c.report
+	}
+	log.Printf("[AI SCAN] Selected top %d files for AI review (max=%d, customOnly=%d)", len(filesToReview), maxAIFiles, customOnlyRules)
+
+	// 以 regex 结果为基线，AI 在此基础上增强 / 补充 / 验证
+	allIssues := make([]models.ScanIssue, 0, len(regexIssues))
+	issueOffset := 0
+
+	// 先加入所有 regex 找到的问题
+	for _, iss := range regexIssues {
+		issueOffset++
+		// 重新分配 ID 以保证唯一性
+		iss.ID = fmt.Sprintf("ISSUE-%d", issueOffset)
+		allIssues = append(allIssues, iss)
+	}
+	log.Printf("[AI SCAN] Baseline: %d regex issues included", len(regexIssues))
+
+	// 并发 AI 审查：用 worker pool 同时处理多个文件，大幅减少扫描时间
+	// 每个文件独立处理，AI 调用互不阻塞
+	type reviewResult struct {
+		path       string
+		violations []ai.AIViolation
+		err        error
+		aiTime     time.Duration
+	}
+	results := make(chan reviewResult, len(filesToReview))
+	maxWorkers := 4
+	if len(filesToReview) < maxWorkers {
+		maxWorkers = len(filesToReview)
+	}
+	if maxWorkers < 1 {
+		maxWorkers = 1
+	}
+	sem := make(chan struct{}, maxWorkers)
+	aiStart := time.Now()
+	log.Printf("[AI SCAN] Starting parallel AI review: %d files, %d workers", len(filesToReview), maxWorkers)
+
+	for _, fr := range filesToReview {
+		sem <- struct{}{}
+		go func(fr models.FileReport) {
+			defer func() { <-sem }()
+			fullPath := filepath.Join(absPath, fr.Path)
+			codeBytes, err := os.ReadFile(fullPath)
+			if err != nil {
+				results <- reviewResult{path: fr.Path, err: err}
+				return
+			}
+			code := string(codeBytes)
+			if len(code) > 6000 {
+				code = code[:6000] + "\n\n...(truncated)"
+			}
+			lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
+			start := time.Now()
+			// 逐个 provider 尝试
+			var violations []ai.AIViolation
+			var lastErr error
+			for _, p := range providers {
+				vs, err := p.svc.AnalyzeWithRules(fr.Path, lang, code, applicableRules, 400)
+				if err == nil {
+					violations = vs
+					break
+				}
+				lastErr = err
+			}
+			results <- reviewResult{
+				path:       fr.Path,
+				violations: violations,
+				err:        lastErr,
+				aiTime:     time.Since(start),
+			}
+		}(fr)
+	}
+
+	// 收集结果
+	for i := 0; i < len(filesToReview); i++ {
+		r := <-results
+		if r.err != nil {
+			log.Printf("[AI SCAN] AI review FAILED for %s: %v (%.1fs)", r.path, r.err, r.aiTime.Seconds())
+			continue
+		}
+		log.Printf("[AI SCAN] AI review DONE for %s: %d violations (%.1fs)", r.path, len(r.violations), r.aiTime.Seconds())
+		for _, v := range r.violations {
+			issueOffset++
+			if v.Confidence < 0.6 {
+				continue
+			}
+			allIssues = append(allIssues, models.ScanIssue{
+				ID:         fmt.Sprintf("AI-%d", issueOffset),
+				RuleID:     v.RuleID,
+				RuleName:   v.RuleName,
+				Severity:   models.Severity(v.Severity),
+				File:       r.path,
+				Line:       v.Line,
+				Message:    v.Message,
+				Suggestion: v.Suggestion,
+				Snippet:    v.Code,
+			})
+		}
+	}
+	close(results)
+	log.Printf("[AI SCAN] Parallel AI review done: %d files in %s (avg %.1fs/file)",
+		len(filesToReview), time.Since(aiStart).Round(time.Millisecond),
+		time.Since(aiStart).Seconds()/float64(len(filesToReview)))
+
+	log.Printf("[AI SCAN] Total violations: %d (regex baseline + AI additions)", len(allIssues))
+	r.progressBus.Publish(checker.ProgressEvent{Type: "done", Phase: "ai", Message: fmt.Sprintf("AI 智能扫描完成，发现 %d 个问题", len(allIssues))})
 
 	// Build summary
 	summary := models.IssueSummary{
-		Total:      len(issues),
+		Total:      len(allIssues),
 		BySeverity: make(map[models.Severity]int),
 		ByCategory: make(map[string]int),
 	}
-	for _, issue := range issues {
+	for _, issue := range allIssues {
 		summary.BySeverity[issue.Severity]++
 		summary.ByCategory[string(issue.Category)]++
 	}
 
 	duration := time.Since(startTime).Milliseconds()
-
-	// Generate scan ID
 	scanID := generateID()
 
 	result := &models.ScanResult{
@@ -804,20 +919,20 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		TotalFiles:   fileList.TotalFiles,
 		ScannedFiles: len(fileList.Files),
 		AppliedRules: len(applicableRules),
-		Issues:       issues,
+		Issues:       allIssues,
 		FileReports:  fileReports,
 		Summary:      summary,
 	}
 
-	// Store result in memory
 	r.mu.Lock()
 	r.scanStore[scanID] = result
 	r.mu.Unlock()
 
+	r.progressBus.Publish(checker.ProgressEvent{Type: "complete", Message: "扫描完成", Current: 1, Total: 1})
+
 	writeJSON(w, http.StatusOK, result)
 }
 
-// GET /api/project/detect?path=xxx
 func (r *Router) handleDetectProject(w http.ResponseWriter, req *http.Request) {
 	if req.Method != "GET" {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -1500,29 +1615,10 @@ func (r *Router) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 
-		// Set defaults for known providers
-		if config.Endpoint == "" {
-			switch config.Provider {
-			case "deepseek":
-				config.Endpoint = "https://api.deepseek.com"
-				if config.Model == "" {
-					config.Model = "deepseek-v4-flash"
-				}
-			case "glm":
-				config.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
-				if config.Model == "" {
-					config.Model = "glm-4-flash"
-				}
-			case "openai":
-				config.Endpoint = "https://api.openai.com/v1"
-				if config.Model == "" {
-					config.Model = "gpt-4o-mini"
-				}
-			default:
-				if config.Provider == "" {
-					config.Provider = "custom"
-				}
-			}
+		// 兜底：如果 provider 为空，标记为 custom
+		// endpoint 和 model 不再硬编码默认值，统一由前端在保存前从用户输入获取
+		if config.Provider == "" {
+			config.Provider = "custom"
 		}
 
 		// 按供应商独立存储配置
@@ -1569,6 +1665,61 @@ func (r *Router) handleAIConfigProviders(w http.ResponseWriter, req *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"providers": configs})
 }
 
+// DELETE /api/config/ai/provider/{name} — 删除指定供应商的已保存配置
+func (r *Router) handleAIConfigProviderByID(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "DELETE" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	// 从 URL 路径提取 provider 名
+	// 路径格式: /api/config/ai/provider/{name}
+	name := strings.TrimPrefix(req.URL.Path, "/api/config/ai/provider/")
+	name = strings.TrimSpace(name)
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "Provider name is required")
+		return
+	}
+
+	// 防止删除当前正在使用的唯一 provider（避免无 AI 可用）
+	allConfigs, err := r.store.GetAllProviderConfigs()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load configs: "+err.Error())
+		return
+	}
+	usable := 0
+	for _, c := range allConfigs {
+		if c == nil || c.Provider == name {
+			continue
+		}
+		full, ferr := r.store.GetProviderConfig(c.Provider)
+		if ferr == nil && full != nil && full.APIKey != "" && !strings.Contains(full.APIKey, "****") {
+			usable++
+		}
+	}
+	if usable == 0 {
+		full, _ := r.store.GetProviderConfig(name)
+		if full != nil && full.APIKey != "" && !strings.Contains(full.APIKey, "****") {
+			writeError(w, http.StatusBadRequest, "无法删除：这是当前唯一已配置的可用 AI provider，请先配置其他可用的 provider")
+			return
+		}
+	}
+
+	rows, err := r.store.DeleteProviderConfig(name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to delete provider: "+err.Error())
+		return
+	}
+	if rows == 0 {
+		writeError(w, http.StatusNotFound, "Provider not found: "+name)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message":  "Provider deleted: " + name,
+		"provider": name,
+	})
+}
+
 // POST /api/config/ai/test — test AI connection
 func (r *Router) handleAIConfigTest(w http.ResponseWriter, req *http.Request) {
 	if req.Method != "POST" {
@@ -1598,25 +1749,10 @@ func (r *Router) handleAIConfigTest(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	// 兜底：若 endpoint 为空，按 provider 填默认值
-	if config.Endpoint == "" {
-		switch config.Provider {
-		case "deepseek":
-			config.Endpoint = "https://api.deepseek.com"
-			if config.Model == "" {
-				config.Model = "deepseek-v4-flash"
-			}
-		case "glm":
-			config.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
-			if config.Model == "" {
-				config.Model = "glm-4-flash"
-			}
-		case "openai":
-			config.Endpoint = "https://api.openai.com/v1"
-			if config.Model == "" {
-				config.Model = "gpt-4o-mini"
-			}
-		}
+	// 兜底：endpoint 和 model 不再有内置默认值，必须由用户在设置中填写
+	// 这里只确保 provider 不为空，标记为 custom
+	if config.Provider == "" {
+		config.Provider = "custom"
 	}
 
 	// 检测 Anthropic 协议端点（本服务只支持 OpenAI 协议）
@@ -1664,12 +1800,6 @@ func (r *Router) handleAIConfigModels(w http.ResponseWriter, req *http.Request) 
 	// 兜底：endpoint 缺省时按 provider 填默认
 	if config.Endpoint == "" {
 		switch config.Provider {
-		case "deepseek":
-			config.Endpoint = "https://api.deepseek.com"
-		case "glm":
-			config.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
-		case "openai":
-			config.Endpoint = "https://api.openai.com/v1"
 		}
 	}
 
@@ -1702,266 +1832,9 @@ func detectAnthropicEndpoint(endpoint string) string {
 	return ""
 }
 
-// POST /api/scan/ai — AI-enhanced code scan
+// POST /api/scan/ai — 别名，统一走 handleScan (AI 智能扫描)
 func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {
-	if req.Method != "POST" {
-		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-
-	var scanReq models.ScanRequest
-	if err := readJSON(req, &scanReq); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
-		return
-	}
-
-	if scanReq.ProjectPath == "" {
-		writeError(w, http.StatusBadRequest, "projectPath is required")
-		return
-	}
-
-	// Validate AI config — 优先从供应商配置表读取，兜底旧版全局表
-	aiCfg, err := r.store.GetAnyValidProviderConfig()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to load AI config: "+err.Error())
-		return
-	}
-	if aiCfg == nil {
-		aiCfg, err = r.store.GetAIConfig()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Failed to load AI config: "+err.Error())
-			return
-		}
-	}
-	if aiCfg == nil || aiCfg.APIKey == "" || aiCfg.Endpoint == "" {
-		writeError(w, http.StatusBadRequest, "AI 配置未完成，请先在设置页面配置 AI 模型")
-		return
-	}
-
-	// 兜底 endpoint
-	if aiCfg.Endpoint == "" {
-		switch aiCfg.Provider {
-		case "deepseek":
-			aiCfg.Endpoint = "https://api.deepseek.com"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "deepseek-v4-flash"
-			}
-		case "glm":
-			aiCfg.Endpoint = "https://open.bigmodel.cn/api/paas/v4"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "glm-4-flash"
-			}
-		case "openai":
-			aiCfg.Endpoint = "https://api.openai.com/v1"
-			if aiCfg.Model == "" {
-				aiCfg.Model = "gpt-4o-mini"
-			}
-		}
-	}
-
-	// 检测 Anthropic 协议
-	if msg := detectAnthropicEndpoint(aiCfg.Endpoint); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
-
-	absPath, err := filepath.Abs(scanReq.ProjectPath)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid project path: "+err.Error())
-		return
-	}
-	if info, err := os.Stat(absPath); err != nil || !info.IsDir() {
-		writeError(w, http.StatusBadRequest, "Project path is not a valid directory: "+absPath)
-		return
-	}
-
-	startTime := time.Now()
-
-	// First: regex scan to get candidate files and rules
-	var applicableRules []models.CheckRule
-	builtinRules, err := r.store.GetBuiltinRules()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to load rules: "+err.Error())
-		return
-	}
-
-	customRules, err := r.store.GetCustomRules()
-	if err != nil {
-		customRules = nil
-	}
-
-	if len(scanReq.RuleIDs) > 0 {
-		ruleIDSet := make(map[string]bool)
-		for _, id := range scanReq.RuleIDs {
-			ruleIDSet[id] = true
-		}
-		// Don't filter by Pattern here — AI scan can use rules with empty patterns
-		// (semantic rules generated from MD docs) since the AI understands them
-		// directly. Regex-only filtering happens later in `filtered`.
-		for _, rule := range builtinRules {
-			if ruleIDSet[rule.ID] {
-				applicableRules = append(applicableRules, rule)
-			}
-		}
-		for _, rule := range customRules {
-			if ruleIDSet[rule.ID] {
-				applicableRules = append(applicableRules, rule)
-			}
-		}
-	} else if scanReq.ProfileID != "" {
-		applicableRules = builtinRules
-		applicableRules = append(applicableRules, customRules...)
-	} else {
-		applicableRules = builtinRules
-		applicableRules = append(applicableRules, customRules...)
-	}
-
-	// Filter rules: only keep those with valid patterns
-	filtered := make([]models.CheckRule, 0)
-	for _, rule := range applicableRules {
-		if rule.Pattern != "" && rule.Enabled {
-			filtered = append(filtered, rule)
-		}
-	}
-
-	// Scan files
-	fileList, err := scanner.ScanFiles(absPath, scanReq.FileFilter)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to scan files: "+err.Error())
-		return
-	}
-
-	// AI service — 深拷贝防止并发修改原配置
-	deref := *aiCfg
-	aiSvc := ai.NewService(deref)
-
-	log.Println("[AI SCAN] Phase 1: regex scan started, rules:", len(filtered), "files:", len(fileList.Files))
-
-	// Phase 2: Run regex scan to get candidate files
-	engine := checker.NewEngine(filtered)
-	engine.OnProgress = func(ev checker.ProgressEvent) {
-		r.progressBus.Publish(ev)
-	}
-	allIssues, fileReports := engine.RunChecks(absPath, fileList.Files, filtered)
-
-	log.Println("[AI SCAN] Regex scan done, issues:", len(allIssues))
-
-	// Detect if any custom rules lack a Pattern (require AI semantic analysis).
-	// If so, we cannot rely on regex scan to find candidate files — we must
-	// expand the AI review to more files so custom rules can actually be applied.
-	customOnlyRules := 0
-	for _, rule := range applicableRules {
-		if rule.Pattern == "" {
-			customOnlyRules++
-		}
-	}
-	// 根据是否有自定义无 Pattern 规则决定审查范围:
-	// - 无: AI 只用来增强已有匹配，审查前 3 个有问题的文件即可（快速）
-	// - 有: 自定义规则需要 AI 语义分析，扩大到前 10 个文件（更智能）
-	maxFilesToReview := 3
-	if customOnlyRules > 0 {
-		maxFilesToReview = 10
-		log.Printf("[AI SCAN] Detected %d custom rules without pattern, expanding AI review to %d files", customOnlyRules, maxFilesToReview)
-	}
-
-	// Phase 3: AI review — for each candidate file, ask AI to re-analyze
-	// against ALL applicable rules (including custom rules without patterns).
-	aiIssues := make([]models.ScanIssue, 0)
-	reviewedFiles := 0
-	issueOffset := len(allIssues)
-
-	for _, fr := range fileReports {
-		// Skip files with no issues only if we're not relying on AI for custom rules.
-		// When custom rules exist, every scanned file is a potential AI candidate.
-		if customOnlyRules == 0 && fr.IssuesFound == 0 {
-			continue
-		}
-		if reviewedFiles >= maxFilesToReview {
-			break
-		}
-		reviewedFiles++
-
-		fullPath := filepath.Join(absPath, fr.Path)
-		codeBytes, err := os.ReadFile(fullPath)
-		if err != nil {
-			log.Println("[AI SCAN] Skip file", fr.Path, "read error:", err)
-			continue
-		}
-		code := string(codeBytes)
-		if len(code) > 4000 {
-			code = code[:4000]
-		}
-
-		lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
-
-		log.Println("[AI SCAN] AI reviewing file:", fr.Path, "regex_issues:", fr.IssuesFound, "bytes sent:", len(code))
-
-		// AI reviews the file with ALL applicable rules (including custom rules without patterns)
-		violations, err := aiSvc.AnalyzeWithRules(fr.Path, lang, code, applicableRules, 300)
-		if err != nil {
-			log.Println("[AI SCAN] AI review FAILED for", fr.Path, ":", err)
-			fr.Error = fmt.Sprintf("AI 分析跳过: %v", err)
-			continue
-		}
-
-		log.Println("[AI SCAN] AI review DONE for", fr.Path, ":", len(violations), "violations found")
-
-		for _, v := range violations {
-			issueOffset++
-			aiIssues = append(aiIssues, models.ScanIssue{
-				ID:         fmt.Sprintf("AI-%d", issueOffset),
-				RuleID:     v.RuleID,
-				RuleName:   v.RuleName,
-				Severity:   models.Severity(v.Severity),
-				File:       fr.Path,
-				Line:       v.Line,
-				Message:    v.Message,
-				Suggestion: v.Suggestion,
-				Snippet:    v.Code,
-			})
-		}
-	}
-
-	log.Println("[AI SCAN] AI phase done, total regex issues:", len(allIssues), "AI issues:", len(aiIssues))
-	r.progressBus.Publish(checker.ProgressEvent{Type: "done", Phase: "ai", Message: fmt.Sprintf("AI 复核完成，新增 %d 个智能识别问题", len(aiIssues))})
-
-	// Merge results
-	allIssues = append(allIssues, aiIssues...)
-
-	// Rebuild summary
-	summary := models.IssueSummary{
-		Total:      len(allIssues),
-		BySeverity: make(map[models.Severity]int),
-		ByCategory: make(map[string]int),
-	}
-	for _, issue := range allIssues {
-		summary.BySeverity[issue.Severity]++
-		summary.ByCategory[string(issue.Category)]++
-	}
-
-	duration := time.Since(startTime).Milliseconds()
-	scanID := generateID()
-
-	result := &models.ScanResult{
-		ID:           scanID,
-		ProjectPath:  absPath,
-		Timestamp:    models.NowTimestamp(),
-		Duration:     duration,
-		TotalFiles:   fileList.TotalFiles,
-		ScannedFiles: len(fileList.Files),
-		AppliedRules: len(applicableRules),
-		Issues:       allIssues,
-		FileReports:  fileReports,
-		Summary:      summary,
-	}
-
-	r.mu.Lock()
-	r.scanStore[scanID] = result
-	r.mu.Unlock()
-
-	r.progressBus.Publish(checker.ProgressEvent{Type: "complete", Message: "扫描完成", Current: 1, Total: 1})
-
-	writeJSON(w, http.StatusOK, result)
+	r.handleScan(w, req)
 }
 
 // GET /api/scan/progress — SSE 进度流（前端 EventSource 消费）
