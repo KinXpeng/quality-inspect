@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"quality-inspect/internal/models"
@@ -21,14 +24,77 @@ import (
 type Service struct {
 	config models.AIConfig
 	client *http.Client
+
+	// Circuit breaker state
+	consecutiveFailures int
+	circuitOpen         bool
+	circuitOpenedAt     time.Time
+	mu                  sync.Mutex
 }
 
 // NewService creates a new AI service with the given config
 func NewService(config models.AIConfig) *Service {
 	return &Service{
 		config: config,
-		client: &http.Client{Timeout: 60 * time.Second},
+		client: &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				DialContext: (&net.Dialer{
+					Timeout:   10 * time.Second, // 连接超时 10s（之前无限制）
+					KeepAlive: 30 * time.Second,
+				}).DialContext,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: 30 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+			},
+		},
 	}
+}
+
+// CircuitOpen returns true if the circuit breaker is tripped (service considered down).
+func (s *Service) CircuitOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.circuitOpen {
+		return false
+	}
+	// 熔断 30s 后自动半开，允许探测请求
+	if time.Since(s.circuitOpenedAt) > 30*time.Second {
+		s.circuitOpen = false
+		s.consecutiveFailures = 0
+		return false
+	}
+	return true
+}
+
+// recordSuccess resets the circuit breaker on a successful call.
+func (s *Service) recordSuccess() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.consecutiveFailures = 0
+	s.circuitOpen = false
+}
+
+// recordFailure increments the failure counter and trips the circuit if threshold reached.
+func (s *Service) recordFailure() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.consecutiveFailures++
+	if s.consecutiveFailures >= 3 {
+		s.circuitOpen = true
+		s.circuitOpenedAt = time.Now()
+	}
+}
+
+// isRetryableStatus determines whether an HTTP status code is worth retrying.
+// 429 (rate limit), 502/503/504 (gateway/timeout) are transient and retryable.
+// 500 (internal server error) is NOT retryable — it means the provider is broken,
+// not temporarily overloaded. Retrying 500 just wastes time.
+func isRetryableStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
 }
 
 // ---- request/response types ----
@@ -68,6 +134,37 @@ type AIViolation struct {
 
 type aiResult struct {
 	Violations []AIViolation `json:"violations"`
+}
+
+// ---- batch triage types ----
+
+// CodeSection represents a focused region of code around a regex match.
+type CodeSection struct {
+	StartLine int    `json:"startLine"`
+	EndLine   int    `json:"endLine"`
+	Code      string `json:"code"`
+}
+
+// TriageFileResult is a single file recommendation from the AI triage pass.
+type TriageFileResult struct {
+	Path     string `json:"path"`
+	Priority int    `json:"priority"` // 1 = highest
+	Reason   string `json:"reason"`
+}
+
+type triageResponse struct {
+	Files []TriageFileResult `json:"files"`
+}
+
+// FileSummaryInput is the input format for batch triage (mirrors checker.FileSummary
+// but defined here to avoid a circular import).
+type FileSummaryInput struct {
+	Path        string   `json:"path"`
+	IssuesFound int      `json:"issuesFound"`
+	TopRules    []string `json:"topRules"`
+	Errors      int      `json:"errors"`
+	Warnings    int      `json:"warnings"`
+	Info        int      `json:"info"`
 }
 
 // ---- public API ----
@@ -600,6 +697,92 @@ func (s *Service) ListModels() ([]string, error) {
 	return ids, nil
 }
 
+// BatchTriage sends file summaries to AI in ONE call and returns which files
+// are most likely to have REAL issues (not regex false positives).
+// This replaces N per-file API calls with 1 triage call.
+func (s *Service) BatchTriage(ctx context.Context, summaries []FileSummaryInput, maxFiles int) ([]TriageFileResult, error) {
+	if len(summaries) == 0 {
+		return nil, nil
+	}
+
+	prompt := buildTriagePrompt(summaries, maxFiles)
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{
+				Role:    "system",
+				Content: "You are a code quality triage expert. Output ONLY valid JSON, no markdown wrapping.",
+			},
+			{
+				Role:    "user",
+				Content: prompt,
+			},
+		},
+		MaxTokens: 2000,
+	}
+
+	raw, err := s.callAPIWithContext(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp triageResponse
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		// Try to extract JSON from markdown wrapping
+		cleaned := extractJSONFromMarkdown(raw)
+		if err2 := json.Unmarshal([]byte(cleaned), &resp); err2 != nil {
+			log.Printf("[AI TRIAGE] parse failed, raw(len=%d): %s", len(raw), truncate(raw, 300))
+			return nil, fmt.Errorf("parse triage response: %w", err)
+		}
+	}
+
+	// Sort by priority
+	sort.Slice(resp.Files, func(i, j int) bool {
+		return resp.Files[i].Priority < resp.Files[j].Priority
+	})
+
+	log.Printf("[AI TRIAGE] AI recommended %d files for deep analysis (from %d candidates)", len(resp.Files), len(summaries))
+	return resp.Files, nil
+}
+
+// AnalyzeSections sends focused code regions + only matched rules to AI.
+// This is much cheaper than sending the entire file + all rules.
+// sections: code regions around regex-matched lines (±context lines)
+// matchedRules: only rules that actually matched in regex for this file
+func (s *Service) AnalyzeSections(
+	ctx context.Context,
+	systemPrompt string,
+	filePath string,
+	language string,
+	sections []CodeSection,
+	matchedRules []models.CheckRule,
+) ([]AIViolation, error) {
+	if len(sections) == 0 {
+		return nil, nil
+	}
+
+	// Build a focused system prompt with only the relevant rules
+	focusedSystem := buildFocusedSystemPrompt(matchedRules)
+
+	// Build user prompt with code sections instead of full file
+	userPrompt := buildSectionsPrompt(filePath, language, sections)
+
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{Role: "system", Content: focusedSystem},
+			{Role: "user", Content: userPrompt},
+		},
+		MaxTokens: 3000,
+	}
+
+	body, err := s.callAPIWithContext(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return parseAIResponse(body)
+}
+
 // ---- internal ----
 
 func (s *Service) callAPI(req chatRequest) (string, error) {
@@ -607,9 +790,23 @@ func (s *Service) callAPI(req chatRequest) (string, error) {
 }
 
 // callAPIWithContext is callAPI with context support for timeout/cancellation.
-// It includes automatic retry with exponential backoff for HTTP 429 (rate limit)
-// and HTTP 5xx (server error) responses, up to maxRetries (currently 3).
+//
+// Retry policy (v2 — 2026-07-22):
+//   - Network errors: retry up to 2 times (2s / 4s backoff)
+//   - 429 Too Many Requests: retry up to 2 times, respect Retry-After header
+//   - 502/503/504 (gateway/timeout): retry up to 2 times (transient)
+//   - 500 Internal Server Error: DO NOT retry (provider is broken, not busy)
+//   - 400/401/403/404: DO NOT retry (client error)
+//
+// Circuit breaker:
+//   - After 3 consecutive failures, the circuit opens for 30s
+//   - While open, all calls fail fast without touching the network
 func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (string, error) {
+	// 熔断器检查：如果熔断器打开，直接快速失败
+	if s.CircuitOpen() {
+		return "", fmt.Errorf("AI 服务已熔断（连续 3 次调用失败），30 秒内跳过所有 AI 请求")
+	}
+
 	data, err := json.Marshal(req)
 	if err != nil {
 		return "", fmt.Errorf("marshal request: %w", err)
@@ -620,13 +817,12 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 		return "", fmt.Errorf("endpoint 未配置")
 	}
 
-	// Retry loop for 429 / 5xx with exponential backoff
-	maxRetries := 3
-	backoffs := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}
+	// 最多重试 2 次（总共 3 次尝试: attempt 0, 1, 2）
+	maxRetries := 2
+	backoffs := []time.Duration{2 * time.Second, 4 * time.Second}
 
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		// Re-create request each attempt (body reader is consumed on Do)
 		httpReq, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(data))
 		if err != nil {
 			return "", fmt.Errorf("create request: %w", err)
@@ -637,10 +833,10 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 		resp, err := s.client.Do(httpReq)
 		if err != nil {
 			lastErr = fmt.Errorf("API request failed: %w", err)
-			// Network errors: retry
+			s.recordFailure()
 			if attempt < maxRetries {
 				wait := backoffs[attempt]
-				log.Printf("[AI] request error (attempt %d/%d), retrying in %v: %v", attempt+1, maxRetries, wait, err)
+				log.Printf("[AI] request error (attempt %d/%d), retrying in %v: %v", attempt+1, maxRetries+1, wait, err)
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
@@ -655,9 +851,10 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 		resp.Body.Close()
 		if err != nil {
 			lastErr = fmt.Errorf("read response: %w", err)
+			s.recordFailure()
 			if attempt < maxRetries {
 				wait := backoffs[attempt]
-				log.Printf("[AI] read error (attempt %d/%d), retrying in %v", attempt+1, maxRetries, wait)
+				log.Printf("[AI] read error (attempt %d/%d), retrying in %v", attempt+1, maxRetries+1, wait)
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
@@ -668,24 +865,45 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 			return "", lastErr
 		}
 
-		// Check if retryable status
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		// ---- Status-based routing ----
+
+		// 成功
+		if resp.StatusCode == http.StatusOK {
+			s.recordSuccess()
+			var chatResp chatResponse
+			if err := json.Unmarshal(body, &chatResp); err != nil {
+				return extractStreamContent(body), nil
+			}
+			if len(chatResp.Choices) == 0 {
+				log.Printf("[AI] empty choices in response, returning empty")
+				return "", nil
+			}
+			content := chatResp.Choices[0].Message.Content
+			if strings.TrimSpace(content) == "" && strings.TrimSpace(chatResp.Choices[0].Message.ReasoningContent) != "" {
+				log.Printf("[AI] content empty; falling back to reasoning_content (len=%d)", len(chatResp.Choices[0].Message.ReasoningContent))
+				content = chatResp.Choices[0].Message.ReasoningContent
+			}
+			return content, nil
+		}
+
+		// 可重试状态码: 429 / 502 / 503 / 504
+		if isRetryableStatus(resp.StatusCode) {
+			s.recordFailure()
 			snippet := strings.TrimSpace(string(body))
 			if len(snippet) > 200 {
 				snippet = snippet[:200] + "..."
 			}
-			lastErr = fmt.Errorf("API 限流/服务错误（HTTP %d）：%s", resp.StatusCode, snippet)
+			lastErr = fmt.Errorf("API 服务暂时不可用（HTTP %d）：%s", resp.StatusCode, snippet)
 
 			if attempt < maxRetries {
-				// Parse Retry-After header if present
 				wait := backoffs[attempt]
 				if ra := resp.Header.Get("Retry-After"); ra != "" {
 					if secs, err := strconv.Atoi(ra); err == nil && secs > 0 && secs < 60 {
 						wait = time.Duration(secs) * time.Second
 					}
 				}
-				log.Printf("[AI] HTTP %d (attempt %d/%d), retrying in %v: %s",
-					resp.StatusCode, attempt+1, maxRetries, wait, snippet)
+				log.Printf("[AI] HTTP %d (retryable, attempt %d/%d), retrying in %v: %s",
+					resp.StatusCode, attempt+1, maxRetries+1, wait, snippet)
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
@@ -693,53 +911,28 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 				}
 				continue
 			}
-			// Final attempt exhausted — return friendly error
-			if resp.StatusCode == http.StatusTooManyRequests {
-				return "", fmt.Errorf("API 限流（HTTP 429）：已重试 %d 次仍失败，请稍后再试或降低扫描文件数", maxRetries)
-			}
+			log.Printf("[AI] HTTP %d retries exhausted after %d attempts", resp.StatusCode, maxRetries+1)
 			return "", lastErr
 		}
 
-		// Non-retryable error status
-		if resp.StatusCode != http.StatusOK {
-			snippet := strings.TrimSpace(string(body))
-			if len(snippet) > 300 {
-				snippet = snippet[:300] + "..."
-			}
-			switch resp.StatusCode {
-			case http.StatusUnauthorized:
-				return "", fmt.Errorf("API 鉴权失败（HTTP 401）：API Key 无效或已过期。请到供应商平台确认 Key 状态")
-			case http.StatusForbidden:
-				return "", fmt.Errorf("API 拒绝访问（HTTP 403）：可能是余额不足或权限受限")
-			case http.StatusNotFound:
-				return "", fmt.Errorf("API 地址无效（HTTP 404）：请检查 endpoint 路径。请求地址：%s", endpoint)
-			default:
-				return "", fmt.Errorf("API 错误（HTTP %d）：%s", resp.StatusCode, snippet)
-			}
+		// 不可重试状态码: 400/401/403/404/500 等 — 直接失败，不重试
+		s.recordFailure()
+		snippet := strings.TrimSpace(string(body))
+		if len(snippet) > 300 {
+			snippet = snippet[:300] + "..."
 		}
-
-		// Success — parse response
-		var chatResp chatResponse
-		if err := json.Unmarshal(body, &chatResp); err != nil {
-			// Try streaming response
-			return extractStreamContent(body), nil
+		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			return "", fmt.Errorf("API 鉴权失败（HTTP 401）：API Key 无效或已过期。请到供应商平台确认 Key 状态")
+		case http.StatusForbidden:
+			return "", fmt.Errorf("API 拒绝访问（HTTP 403）：可能是余额不足或权限受限")
+		case http.StatusNotFound:
+			return "", fmt.Errorf("API 地址无效（HTTP 404）：请检查 endpoint 路径。请求地址：%s", endpoint)
+		case http.StatusInternalServerError:
+			return "", fmt.Errorf("AI 服务内部错误（HTTP 500）：模型服务异常，已跳过。响应片段：%s", snippet)
+		default:
+			return "", fmt.Errorf("API 错误（HTTP %d）：%s", resp.StatusCode, snippet)
 		}
-
-		if len(chatResp.Choices) == 0 {
-			// Empty choices — not an error per se, could be content filtering
-			log.Printf("[AI] empty choices in response (attempt %d), returning empty", attempt+1)
-			return "", nil
-		}
-
-		content := chatResp.Choices[0].Message.Content
-		// Some reasoning models (e.g. deepseek-v4-flash) emit a separate reasoning_content
-		// field. If the visible content is empty but reasoning exists, surface the reasoning
-		// so callers still get a parseable response.
-		if strings.TrimSpace(content) == "" && strings.TrimSpace(chatResp.Choices[0].Message.ReasoningContent) != "" {
-			log.Printf("[AI] content empty; falling back to reasoning_content (len=%d)", len(chatResp.Choices[0].Message.ReasoningContent))
-			content = chatResp.Choices[0].Message.ReasoningContent
-		}
-		return content, nil
 	}
 
 	return "", lastErr
@@ -1244,6 +1437,114 @@ func buildAnalysisPrompt(filePath string, language string, code string, rules []
 	buf.WriteString("**任何一条不能通过自检，降低 confidence 或删除该项。**\n")
 
 	return buf.String()
+}
+
+// ---- triage & section prompt builders ----
+
+// buildTriagePrompt creates a compact prompt for AI batch triage.
+// It sends file summaries and asks AI to pick the top candidates for deep analysis.
+func buildTriagePrompt(summaries []FileSummaryInput, maxFiles int) string {
+	var buf strings.Builder
+	buf.WriteString("你是代码质量分诊专家。以下是 regex 扫描发现的候选文件摘要。\n")
+	buf.WriteString("请选出最可能有**真实代码质量问题**（非 regex 误报）的文件，按优先级排序。\n")
+	buf.WriteString(fmt.Sprintf("最多返回 %d 个文件。如果候选文件不足 %d 个，返回全部有效文件。\n\n", maxFiles, maxFiles))
+	buf.WriteString("## 判断标准\n")
+	buf.WriteString("- error 级别问题权重最高（可能是 bug 或安全漏洞）\n")
+	buf.WriteString("- 多个不同规则同时命中 → 更可能是真问题\n")
+	buf.WriteString("- 命名规范类规则容易误报，谨慎评估\n\n")
+	buf.WriteString("## 候选文件\n\n")
+
+	for i, s := range summaries {
+		buf.WriteString(fmt.Sprintf("%d. **%s** — %d 个问题 (error:%d, warning:%d, info:%d), 命中规则: %s\n",
+			i+1, s.Path, s.IssuesFound, s.Errors, s.Warnings, s.Info,
+			strings.Join(s.TopRules, ", ")))
+	}
+
+	buf.WriteString("\n## 输出格式\n")
+	buf.WriteString("只输出 JSON，不要 markdown 包裹：\n")
+	buf.WriteString(`{"files":[{"path":"src/foo.ts","priority":1,"reason":"3个error级别安全问题"},...]}`)
+	buf.WriteString("\n")
+	return buf.String()
+}
+
+// buildFocusedSystemPrompt creates a compact system prompt containing only
+// the rules that actually matched in the regex scan for a specific file.
+// This is much smaller than the full BuildSystemPrompt output.
+func buildFocusedSystemPrompt(matchedRules []models.CheckRule) string {
+	var buf strings.Builder
+	buf.WriteString("你是一位严谨的代码质量审查工程师。只报告真实违规，不要猜测。\n\n")
+	buf.WriteString("## 适用规则\n\n")
+
+	for _, rule := range matchedRules {
+		buf.WriteString(fmt.Sprintf("### [%s] %s\n", rule.ID, rule.Name))
+		if rule.Description != "" {
+			buf.WriteString(fmt.Sprintf("- 检查: %s\n", rule.Description))
+		}
+		if rule.BadExample != "" {
+			buf.WriteString(fmt.Sprintf("- 违规特征: %s\n", rule.BadExample))
+		}
+		if rule.GoodExample != "" {
+			buf.WriteString(fmt.Sprintf("- 正确做法: %s\n", rule.GoodExample))
+		}
+		if rule.Suggestion != "" {
+			buf.WriteString(fmt.Sprintf("- 修复: %s\n", rule.Suggestion))
+		}
+		buf.WriteString("\n")
+	}
+
+	buf.WriteString("## 输出格式\n")
+	buf.WriteString(`{"violations":[{"ruleId":"X","line":N,"severity":"w","message":"具体说明","suggestion":"具体改法","confidence":0.9,"code":"原文"}]}`)
+	buf.WriteString("\n\n")
+	buf.WriteString("注意: confidence<0.6 不报告，message 必须包含具体行号和违规代码片段。\n")
+	return buf.String()
+}
+
+// buildSectionsPrompt creates a user prompt containing only the code regions
+// around regex-matched lines, not the entire file.
+func buildSectionsPrompt(filePath string, language string, sections []CodeSection) string {
+	var buf strings.Builder
+	buf.WriteString(fmt.Sprintf("审查文件: %s\n", filePath))
+	if language != "" {
+		buf.WriteString(fmt.Sprintf("语言: %s\n", language))
+	}
+	buf.WriteString(fmt.Sprintf("\n以下代码区域被 regex 预扫命中，请逐段审查：\n\n"))
+
+	for i, sec := range sections {
+		buf.WriteString(fmt.Sprintf("--- 区域 %d (行 %d-%d) ---\n", i+1, sec.StartLine, sec.EndLine))
+		buf.WriteString(fmt.Sprintf("```%s\n", safeLanguage(language)))
+		buf.WriteString(sec.Code)
+		buf.WriteString("\n```\n\n")
+	}
+	return buf.String()
+}
+
+// extractJSONFromMarkdown tries to extract JSON content from markdown code blocks.
+func extractJSONFromMarkdown(raw string) string {
+	// Try to find content between ```json and ```
+	if idx := strings.Index(raw, "```json"); idx >= 0 {
+		start := idx + 7
+		if end := strings.Index(raw[start:], "```"); end >= 0 {
+			return raw[start : start+end]
+		}
+		return raw[start:]
+	}
+	if idx := strings.Index(raw, "```"); idx >= 0 {
+		start := idx + 3
+		if nl := strings.Index(raw[start:], "\n"); nl >= 0 {
+			start += nl + 1
+		}
+		if end := strings.Index(raw[start:], "```"); end >= 0 {
+			return raw[start : start+end]
+		}
+		return raw[start:]
+	}
+	// Try to find first { and last }
+	start := strings.Index(raw, "{")
+	end := strings.LastIndex(raw, "}")
+	if start >= 0 && end > start {
+		return raw[start : end+1]
+	}
+	return raw
 }
 
 func safeLanguage(lang string) string {

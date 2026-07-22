@@ -84,10 +84,13 @@ func main() {
 	}
 
 	server := &http.Server{
-		Addr:         fmt.Sprintf(":%d", port),
-		Handler:      handler,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 60 * time.Second,
+		Addr:        fmt.Sprintf(":%d", port),
+		Handler:     handler,
+		ReadTimeout: 30 * time.Second,
+		// WriteTimeout must accommodate the longest scan: AI triage (60s) +
+		// deep analysis (up to 3 rounds × 90s with fast-fail). 10 minutes
+		// gives ample headroom while preventing truly hung connections.
+		WriteTimeout: 10 * time.Minute,
 		IdleTimeout:  120 * time.Second,
 	}
 

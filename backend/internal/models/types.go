@@ -154,6 +154,9 @@ type ScanResult struct {
 	Issues       []ScanIssue   `json:"issues"`
 	FileReports  []FileReport  `json:"fileReports"`
 	Summary      IssueSummary  `json:"summary"`
+	AIStatus     string        `json:"aiStatus"` // "success" | "partial" | "unavailable" — AI 审查状态
+	AIFiles      int           `json:"aiFiles"`  // AI 实际审查的文件数
+	AIFailed     int           `json:"aiFailed"` // AI 审查失败的文件数
 }
 
 // FileReport 文件级检查报告

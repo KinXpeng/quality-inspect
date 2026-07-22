@@ -784,256 +784,346 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 	regexIssues, fileReports := engine.RunChecks(absPath, fileList.Files, regexRules)
 	log.Printf("[AI SCAN] Regex pre-filter found %d issues across %d files", len(regexIssues), len(fileReports))
 
-	// 决定 AI 审查范围
+	// ============================================================
+	// 新架构：智能评分 → AI 批量分诊 → AI 聚焦深析
+	// ============================================================
+
+	// 阶段 0: 以 regex 结果为基线
+	allIssues := make([]models.ScanIssue, 0, len(regexIssues))
+	issueOffset := 0
+	for _, iss := range regexIssues {
+		issueOffset++
+		iss.ID = fmt.Sprintf("ISSUE-%d", issueOffset)
+		allIssues = append(allIssues, iss)
+	}
+	log.Printf("[AI SCAN] Baseline: %d regex issues included", len(regexIssues))
+
+	// 阶段 1: 智能评分 — 按密度、严重度、规则多样性综合排序
+	scoredFiles := checker.ScoreFileReports(fileReports, regexIssues, fileList.TotalFiles)
+	log.Printf("[AI SCAN] Scored %d files for AI triage", len(scoredFiles))
+
+	// AI 状态默认值
+	aiStatus := "success"
+	aiFilesDone := 0
+	aiFilesFailed := 0
+
+	if len(scoredFiles) > 0 {
+
+	// 阶段 2: AI 批量分诊 — 1 次 API 调用判断哪些文件值得深度分析
+	triageTopN := 20
+	triageSummaries := checker.FileSummariesForTriage(scoredFiles, triageTopN)
+	maxDeepFiles := 8
 	customOnlyRules := 0
 	for _, rule := range applicableRules {
 		if rule.Pattern == "" {
 			customOnlyRules++
 		}
 	}
-
-	// 决定 AI 审查范围：按问题数降序，只看 top N 个文件，避免对 73+ 文件逐个 AI 调用导致扫描耗时长
-	maxAIFiles := 15
 	if customOnlyRules > 0 {
-		// 有自定义无 Pattern 规则：扩大审查范围（这些规则需要 AI 语义分析）
-		maxAIFiles = 20
+		maxDeepFiles = 10
 	}
-	type fileWithCount struct {
-		report models.FileReport
-		count  int
-	}
-	candidates := make([]fileWithCount, 0, len(fileReports))
-	for _, fr := range fileReports {
-		if fr.IssuesFound > 0 || customOnlyRules > 0 {
-			candidates = append(candidates, fileWithCount{fr, fr.IssuesFound})
-		}
-	}
-	// 按问题数降序
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].count > candidates[j].count
-	})
-	if len(candidates) > maxAIFiles {
-		candidates = candidates[:maxAIFiles]
-	}
-	filesToReview := make([]models.FileReport, len(candidates))
-	for i, c := range candidates {
-		filesToReview[i] = c.report
-	}
-	log.Printf("[AI SCAN] Selected top %d files for AI review (max=%d, customOnly=%d)", len(filesToReview), maxAIFiles, customOnlyRules)
 
-	// 以 regex 结果为基线，AI 在此基础上增强 / 补充 / 验证
-	allIssues := make([]models.ScanIssue, 0, len(regexIssues))
-	issueOffset := 0
-
-	// 先加入所有 regex 找到的问题
-	for _, iss := range regexIssues {
-		issueOffset++
-		// 重新分配 ID 以保证唯一性
-		iss.ID = fmt.Sprintf("ISSUE-%d", issueOffset)
-		allIssues = append(allIssues, iss)
-	}
-	log.Printf("[AI SCAN] Baseline: %d regex issues included", len(regexIssues))
-
-	// 并发 AI 审查：用 worker pool 同时处理多个文件，大幅减少扫描时间
-	// 每个文件独立处理，AI 调用互不阻塞
-	type reviewResult struct {
-		path       string
-		violations []ai.AIViolation
-		err        error
-		aiTime     time.Duration
-	}
-	results := make(chan reviewResult, len(filesToReview))
-	maxWorkers := 3
-	if len(filesToReview) < maxWorkers {
-		maxWorkers = len(filesToReview)
-	}
-	if maxWorkers < 1 {
-		maxWorkers = 1
-	}
-	sem := make(chan struct{}, maxWorkers)
-	aiStart := time.Now()
-	log.Printf("[AI SCAN] Starting parallel AI review: %d files, %d workers", len(filesToReview), maxWorkers)
-
-	// 发布"开始 AI 审查"事件
 	r.progressBus.Publish(checker.ProgressEvent{
-		Type: "ai-start", Phase: "ai",
-		Current: 0, Total: len(filesToReview),
-		Message: fmt.Sprintf("开始 AI 智能审查 %d 个文件（%d 并发）", len(filesToReview), maxWorkers),
+		Type: "ai-start", Phase: "triage",
+		Current: 0, Total: 1,
+		Message: fmt.Sprintf("AI 批量分诊：从 %d 个候选文件中筛选...", len(triageSummaries)),
 	})
-	atomicDone := int32(0)
-	atomicStarted := int32(0)
 
-	// ⚡ L1 优化：一次性构建 system prompt（规则 + 反误报原则），所有文件复用
-	// AI 模型可以复用 system prompt 的 KV cache，大幅减少每文件 token 处理开销
-	systemPrompt := ai.BuildSystemPrompt(applicableRules)
-	log.Printf("[AI SCAN] Built system prompt (%d chars), will reuse for all files", len(systemPrompt))
-
-	// Rate limiter: ensure at least 800ms between consecutive AI API calls
-	// to avoid triggering 429 rate limits from the provider
-	var apiMu sync.Mutex
-	var lastAPICall time.Time
-	throttle := func() {
-		apiMu.Lock()
-		defer apiMu.Unlock()
-		elapsed := time.Since(lastAPICall)
-		minInterval := 800 * time.Millisecond
-		if elapsed < minInterval {
-			time.Sleep(minInterval - elapsed)
+	// 转换为 AI 服务输入格式
+	aiSummaries := make([]ai.FileSummaryInput, len(triageSummaries))
+	for i, s := range triageSummaries {
+		aiSummaries[i] = ai.FileSummaryInput{
+			Path:        s.Path,
+			IssuesFound: s.IssuesFound,
+			TopRules:    s.TopRules,
+			Errors:      s.Errors,
+			Warnings:    s.Warnings,
+			Info:        s.Info,
 		}
-		lastAPICall = time.Now()
 	}
 
-	for _, fr := range filesToReview {
-		sem <- struct{}{}
-		go func(fr models.FileReport) {
-			defer func() { <-sem }()
-			// 关键：goroutine 内部 panic 必须 recover，否则整个 /api/scan 会 500
-			defer func() {
-				if rec := recover(); rec != nil {
-					log.Printf("[AI SCAN] PANIC in AI review for %s: %v", fr.Path, rec)
-					completed := atomic.AddInt32(&atomicDone, 1)
+	var triageFiles []ai.TriageFileResult
+	triageOK := false
+	for _, p := range providers {
+		if p.svc.CircuitOpen() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		files, err := p.svc.BatchTriage(ctx, aiSummaries, maxDeepFiles)
+		cancel()
+		if err == nil {
+			triageFiles = files
+			triageOK = true
+			log.Printf("[AI TRIAGE] Success: %d files selected", len(files))
+			break
+		}
+		log.Printf("[AI TRIAGE] Failed on provider %s: %v", p.name, err)
+	}
+	if !triageOK {
+		log.Printf("[AI TRIAGE] All providers failed, fallback to smart scoring top %d", maxDeepFiles)
+		fallback := checker.TopScoredFiles(scoredFiles, maxDeepFiles)
+		triageFiles = make([]ai.TriageFileResult, len(fallback))
+		for i, fs := range fallback {
+			triageFiles[i] = ai.TriageFileResult{
+				Path: fs.Report.Path, Priority: i + 1,
+				Reason: "智能评分 fallback（AI 分诊不可用）",
+			}
+		}
+	}
+
+	// 构建 triage 后的文件列表
+	triagePathSet := make(map[string]bool, len(triageFiles))
+	for _, tf := range triageFiles {
+		triagePathSet[tf.Path] = true
+	}
+	filesToReview := make([]models.FileReport, 0, len(triageFiles))
+	for _, fr := range fileReports {
+		if triagePathSet[fr.Path] {
+			filesToReview = append(filesToReview, fr)
+		}
+	}
+	if len(filesToReview) == 0 {
+		for _, fs := range checker.TopScoredFiles(scoredFiles, maxDeepFiles) {
+			filesToReview = append(filesToReview, fs.Report)
+		}
+	}
+	log.Printf("[AI SCAN] Triage: %d files for deep analysis (%d candidates, ai_ok=%v)",
+		len(filesToReview), len(triageSummaries), triageOK)
+
+		// 阶段 3: AI 聚焦深析 — 只发送命中规则 + 代码片段（非整个文件）
+		type reviewResult struct {
+			path       string
+			violations []ai.AIViolation
+			err        error
+			aiTime     time.Duration
+		}
+		results := make(chan reviewResult, len(filesToReview))
+		maxWorkers := 4
+		if len(filesToReview) < maxWorkers {
+			maxWorkers = len(filesToReview)
+		}
+		if maxWorkers < 1 {
+			maxWorkers = 1
+		}
+		sem := make(chan struct{}, maxWorkers)
+		aiStart := time.Now()
+
+		r.progressBus.Publish(checker.ProgressEvent{
+			Type: "ai-start", Phase: "ai",
+			Current: 0, Total: len(filesToReview),
+			Message: fmt.Sprintf("AI 聚焦深析 %d 个文件（%d 并发）", len(filesToReview), maxWorkers),
+		})
+
+		atomicDone := int32(0)
+		atomicStarted := int32(0)
+		aiFailedCount := int32(0)
+		const maxConsecutiveAIFailures = 3
+
+		// 构建 regex 问题索引：filePath → []ScanIssue，用于提取代码片段
+		fileIssues := make(map[string][]models.ScanIssue)
+		for _, iss := range regexIssues {
+			fileIssues[iss.File] = append(fileIssues[iss.File], iss)
+		}
+
+		// per-provider 速率控制
+		type providerLimiter struct {
+			mu       sync.Mutex
+			lastCall time.Time
+		}
+		providerLimiters := make([]*providerLimiter, len(providers))
+		for i := range providers {
+			providerLimiters[i] = &providerLimiter{}
+		}
+		throttleProvider := func(idx int) {
+			if idx < 0 || idx >= len(providerLimiters) {
+				return
+			}
+			pl := providerLimiters[idx]
+			pl.mu.Lock()
+			defer pl.mu.Unlock()
+			elapsed := time.Since(pl.lastCall)
+			minInterval := 500 * time.Millisecond
+			if elapsed < minInterval {
+				time.Sleep(minInterval - elapsed)
+			}
+			pl.lastCall = time.Now()
+		}
+
+		for _, fr := range filesToReview {
+			if atomic.LoadInt32(&aiFailedCount) >= maxConsecutiveAIFailures {
+				go func(path string) {
+					defer func() { <-sem }()
+					atomic.AddInt32(&atomicDone, 1)
+					results <- reviewResult{path: path, err: fmt.Errorf("skipped: circuit breaker")}
+				}(fr.Path)
+				continue
+			}
+
+			sem <- struct{}{}
+			go func(fr models.FileReport) {
+				defer func() { <-sem }()
+				defer func() {
+					if rec := recover(); rec != nil {
+						log.Printf("[AI SCAN] PANIC in deep analysis for %s: %v", fr.Path, rec)
+						completed := atomic.AddInt32(&atomicDone, 1)
+						r.progressBus.Publish(checker.ProgressEvent{
+							Type: "ai-file-error", Phase: "ai",
+							File: fr.Path, Current: int(completed), Total: len(filesToReview),
+							Message: fmt.Sprintf("审查 %s 时发生内部错误", fr.Path),
+						})
+						select {
+						case results <- reviewResult{path: fr.Path, err: fmt.Errorf("panic: %v", rec)}:
+						default:
+						}
+					}
+				}()
+
+				// 读取文件
+				fullPath := filepath.Join(absPath, fr.Path)
+				codeBytes, err := os.ReadFile(fullPath)
+				if err != nil {
+					atomic.AddInt32(&atomicDone, 1)
+					results <- reviewResult{path: fr.Path, err: err}
+					return
+				}
+				code := string(codeBytes)
+				if len(strings.TrimSpace(code)) < 50 {
+					atomic.AddInt32(&atomicDone, 1)
+					results <- reviewResult{path: fr.Path}
+					return
+				}
+
+				// ⚡ 关键优化：只提取命中行 ±15 行的代码片段，而非整个文件
+				lines := strings.Split(code, "\n")
+				contextLines := 15
+				sections := extractCodeSections(fr.Path, lines, fileIssues[fr.Path], contextLines)
+				log.Printf("[AI SCAN] File %s: %d lines total → %d focused sections for AI", fr.Path, len(lines), len(sections))
+
+				// ⚡ 关键优化：只发送该文件实际命中的规则
+				matchedRuleIDs := make(map[string]bool)
+				for _, iss := range fileIssues[fr.Path] {
+					matchedRuleIDs[iss.RuleID] = true
+				}
+				matchedRules := make([]models.CheckRule, 0)
+				for _, rule := range applicableRules {
+					if matchedRuleIDs[rule.ID] {
+						matchedRules = append(matchedRules, rule)
+					}
+				}
+				// 也包含无 Pattern 的自定义规则（需要 AI 语义分析）
+				for _, rule := range applicableRules {
+					if rule.Pattern == "" && !matchedRuleIDs[rule.ID] {
+						matchedRules = append(matchedRules, rule)
+					}
+				}
+				log.Printf("[AI SCAN] File %s: %d matched rules (from %d total)", fr.Path, len(matchedRules), len(applicableRules))
+
+				started := atomic.AddInt32(&atomicStarted, 1)
+				r.progressBus.Publish(checker.ProgressEvent{
+					Type: "ai-file-start", Phase: "ai",
+					File: fr.Path, Current: int(started), Total: len(filesToReview),
+					Message: fmt.Sprintf("深析中 (%d/%d): %s", started, len(filesToReview), fr.Path),
+				})
+
+				start := time.Now()
+				lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
+				var violations []ai.AIViolation
+				var lastErr error
+
+				for pi, p := range providers {
+					if p.svc.CircuitOpen() {
+						continue
+					}
+					throttleProvider(pi)
+					ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+					vs, err := p.svc.AnalyzeSections(ctx, "", fr.Path, lang, sections, matchedRules)
+					cancel()
+					if err == nil {
+						violations = vs
+						lastErr = nil
+						break
+					}
+					lastErr = err
+					log.Printf("[AI SCAN] Deep analysis failed on %s for %s: %v", p.name, fr.Path, err)
+				}
+
+				completed := atomic.AddInt32(&atomicDone, 1)
+				if lastErr != nil {
+					failures := atomic.AddInt32(&aiFailedCount, 1)
+					errMsg := lastErr.Error()
+					if len(errMsg) > 100 {
+						errMsg = errMsg[:100] + "..."
+					}
 					r.progressBus.Publish(checker.ProgressEvent{
 						Type: "ai-file-error", Phase: "ai",
 						File: fr.Path, Current: int(completed), Total: len(filesToReview),
-						Message: fmt.Sprintf("审查 %s 时发生内部错误", fr.Path),
+						Message: fmt.Sprintf("✗ %s (%d/%d) — 失败(连续%d/%d): %s",
+							fr.Path, completed, len(filesToReview), failures, maxConsecutiveAIFailures, errMsg),
 					})
-					// 非阻塞发送，防止主 goroutine 已退出时死锁
-					select {
-					case results <- reviewResult{path: fr.Path, err: fmt.Errorf("panic: %v", rec)}:
-					default:
-						log.Printf("[AI SCAN] results channel full/closed, dropping panic result for %s", fr.Path)
+				} else {
+					atomic.StoreInt32(&aiFailedCount, 0)
+					validCount := 0
+					for _, v := range violations {
+						if v.Confidence >= 0.6 {
+							validCount++
+						}
 					}
+					r.progressBus.Publish(checker.ProgressEvent{
+						Type: "ai-file-done", Phase: "ai",
+						File: fr.Path, Current: int(completed), Total: len(filesToReview),
+						IssuesFound: validCount,
+						Message: fmt.Sprintf("✓ %s (%d/%d) — %d 个问题", fr.Path, completed, len(filesToReview), validCount),
+					})
 				}
-			}()
-
-			// 跳过空文件 / 纯注释文件
-			fullPath := filepath.Join(absPath, fr.Path)
-			codeBytes, err := os.ReadFile(fullPath)
-			if err != nil {
-				completed := atomic.AddInt32(&atomicDone, 1)
-				r.progressBus.Publish(checker.ProgressEvent{
-					Type: "ai-file-error", Phase: "ai",
-					File: fr.Path, Current: int(completed), Total: len(filesToReview),
-					Message: fmt.Sprintf("读取 %s 失败: %v", fr.Path, err),
-				})
-				results <- reviewResult{path: fr.Path, err: err}
-				return
-			}
-			code := string(codeBytes)
-			// 文件太小（< 50 字节）通常没什么可审查的
-			if len(strings.TrimSpace(code)) < 50 {
-				completed := atomic.AddInt32(&atomicDone, 1)
-				r.progressBus.Publish(checker.ProgressEvent{
-					Type: "ai-file-skip", Phase: "ai",
-					File: fr.Path, Current: int(completed), Total: len(filesToReview),
-					Message: fmt.Sprintf("跳过 %s（文件过小）", fr.Path),
-				})
-				results <- reviewResult{path: fr.Path}
-				return
-			}
-			if len(code) > 6000 {
-				code = code[:6000] + "\n\n...(truncated)"
-			}
-			lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
-
-			// 实时进度：开始审查时推送（使用 started 计数器，不干扰 completed 计数器）
-			started := atomic.AddInt32(&atomicStarted, 1)
-			r.progressBus.Publish(checker.ProgressEvent{
-				Type: "ai-file-start", Phase: "ai",
-				File: fr.Path, Current: int(started), Total: len(filesToReview),
-				Message: fmt.Sprintf("审查中 (%d/%d): %s", started, len(filesToReview), fr.Path),
-			})
-
-			// ⚡ L2 优化：只发送正则匹配到的规则 + 按文件类型过滤
-			applicableToFile := filterRulesByFile(fr.Path, applicableRules)
-			log.Printf("[AI SCAN] File %s: sending %d/%d relevant rules to AI", fr.Path, len(applicableToFile), len(applicableRules))
-
-			// ⚡ L1 优化：使用预构建的 system prompt（所有文件复用），
-			// 只发送可变内容（文件路径 + 代码），减少 ~70% 每文件 token 处理量
-			start := time.Now()
-			// Throttle API calls to avoid 429 rate limits
-			throttle()
-			var violations []ai.AIViolation
-			var lastErr error
-			for _, p := range providers {
-				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-				vs, err := p.svc.AnalyzeFast(ctx, systemPrompt, fr.Path, lang, code)
-				cancel()
-				if err == nil {
-					violations = vs
-					break
+				results <- reviewResult{
+					path: fr.Path, violations: violations, err: lastErr, aiTime: time.Since(start),
 				}
-				lastErr = err
-				log.Printf("[AI SCAN] AI review failed on provider %s for %s: %v", p.name, fr.Path, err)
-			}
-
-			// 进度：完成时推送（包含文件名和违规数，前端可以实时显示）
-			completed := atomic.AddInt32(&atomicDone, 1)
-			if lastErr != nil {
-				errMsg := lastErr.Error()
-				if len(errMsg) > 100 {
-					errMsg = errMsg[:100] + "..."
-				}
-				r.progressBus.Publish(checker.ProgressEvent{
-					Type: "ai-file-error", Phase: "ai",
-					File: fr.Path, Current: int(completed), Total: len(filesToReview),
-					IssuesFound: 0,
-					Message: fmt.Sprintf("✗ %s (%d/%d) — AI 调用失败: %s", fr.Path, completed, len(filesToReview), errMsg),
-				})
-			} else {
-				// 过滤低置信度违规
-				validCount := 0
-				for _, v := range violations {
-					if v.Confidence >= 0.6 {
-						validCount++
-					}
-				}
-				r.progressBus.Publish(checker.ProgressEvent{
-					Type: "ai-file-done", Phase: "ai",
-					File: fr.Path, Current: int(completed), Total: len(filesToReview),
-					IssuesFound: validCount,
-					Message: fmt.Sprintf("✓ %s (%d/%d) — 发现 %d 个问题", fr.Path, completed, len(filesToReview), validCount),
-				})
-			}
-			results <- reviewResult{
-				path:       fr.Path,
-				violations: violations,
-				err:        lastErr,
-				aiTime:     time.Since(start),
-			}
-		}(fr)
-	}
-
-	// 收集结果 — 用 defer 确保 channel 始终关闭
-	defer close(results)
-	for i := 0; i < len(filesToReview); i++ {
-		r := <-results
-		if r.err != nil {
-			log.Printf("[AI SCAN] AI review FAILED for %s: %v (%.1fs)", r.path, r.err, r.aiTime.Seconds())
-			continue
+			}(fr)
 		}
-		log.Printf("[AI SCAN] AI review DONE for %s: %d violations (%.1fs)", r.path, len(r.violations), r.aiTime.Seconds())
-		for _, v := range r.violations {
-			issueOffset++
-			if v.Confidence < 0.6 {
+
+		// 收集结果（重置为 0，后续累加）
+		aiFilesDone = 0
+		aiFilesFailed = 0
+		defer close(results)
+		for i := 0; i < len(filesToReview); i++ {
+			rr := <-results
+			if rr.err != nil {
+				aiFilesFailed++
+				log.Printf("[AI SCAN] Deep analysis FAILED for %s: %v (%s)", rr.path, rr.err, rr.aiTime)
 				continue
 			}
-			allIssues = append(allIssues, models.ScanIssue{
-				ID:         fmt.Sprintf("AI-%d", issueOffset),
-				RuleID:     v.RuleID,
-				RuleName:   v.RuleName,
-				Severity:   models.Severity(v.Severity),
-				File:       r.path,
-				Line:       v.Line,
-				Message:    v.Message,
-				Suggestion: v.Suggestion,
-				Snippet:    v.Code,
-			})
+			aiFilesDone++
+			log.Printf("[AI SCAN] Deep analysis DONE for %s: %d violations (%s)", rr.path, len(rr.violations), rr.aiTime)
+			for _, v := range rr.violations {
+				issueOffset++
+				if v.Confidence < 0.6 {
+					continue
+				}
+				allIssues = append(allIssues, models.ScanIssue{
+					ID:         fmt.Sprintf("AI-%d", issueOffset),
+					RuleID:     v.RuleID,
+					RuleName:   v.RuleName,
+					Severity:   models.Severity(v.Severity),
+					File:       rr.path,
+					Line:       v.Line,
+					Message:    v.Message,
+					Suggestion: v.Suggestion,
+					Snippet:    v.Code,
+				})
+			}
 		}
-	}
-	log.Printf("[AI SCAN] Parallel AI review done: %d files in %s (avg %.1fs/file)",
-		len(filesToReview), time.Since(aiStart).Round(time.Millisecond),
-		time.Since(aiStart).Seconds()/float64(len(filesToReview)))
+		log.Printf("[AI SCAN] Deep analysis done: %d files in %s — %d ok, %d failed",
+			len(filesToReview), time.Since(aiStart).Round(time.Millisecond), aiFilesDone, aiFilesFailed)
+
+		// 计算 AI 最终状态
+		aiStatus = "success"
+		if aiFilesFailed > 0 && aiFilesDone > 0 {
+			aiStatus = "partial"
+		} else if aiFilesDone == 0 {
+			aiStatus = "unavailable"
+		}
+		log.Printf("[AI SCAN] AI status: %s (done=%d, failed=%d, total=%d)", aiStatus, aiFilesDone, aiFilesFailed, len(filesToReview))
+	} // end if len(scoredFiles) > 0
 
 	log.Printf("[AI SCAN] Total violations: %d (regex baseline + AI additions)", len(allIssues))
 	r.progressBus.Publish(checker.ProgressEvent{Type: "done", Phase: "ai", Message: fmt.Sprintf("AI 智能扫描完成，发现 %d 个问题", len(allIssues))})
@@ -1063,6 +1153,9 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		Issues:       allIssues,
 		FileReports:  fileReports,
 		Summary:      summary,
+		AIStatus:     aiStatus,
+		AIFiles:      aiFilesDone,
+		AIFailed:     aiFilesFailed,
 	}
 
 	r.mu.Lock()
@@ -1681,6 +1774,73 @@ func isProjectDir(dir string) bool {
 // ---- Utilities ----
 
 var idCounter int
+// extractCodeSections extracts code regions around regex-matched lines.
+// Instead of sending the entire file to AI, we only send ±contextLines around each match.
+// This dramatically reduces prompt size for large files with few matches.
+func extractCodeSections(filePath string, lines []string, fileIssues []models.ScanIssue, contextLines int) []ai.CodeSection {
+	if len(fileIssues) == 0 {
+		return nil
+	}
+
+	// Collect unique line numbers to extract
+	lineSet := make(map[int]bool)
+	for _, iss := range fileIssues {
+		lineSet[iss.Line] = true
+	}
+
+	// Build merged ranges (merge overlapping intervals)
+	var intervals []struct{ start, end int }
+	for line := range lineSet {
+		start := line - contextLines
+		if start < 1 {
+			start = 1
+		}
+		end := line + contextLines
+		if end > len(lines) {
+			end = len(lines)
+		}
+		intervals = append(intervals, struct{ start, end int }{start, end})
+	}
+
+	// Merge overlapping intervals
+	merged := mergeIntervals(intervals)
+
+	// Build sections
+	sections := make([]ai.CodeSection, 0, len(merged))
+	for _, iv := range merged {
+		sectionLines := lines[iv.start-1 : iv.end]
+		sections = append(sections, ai.CodeSection{
+			StartLine: iv.start,
+			EndLine:   iv.end,
+			Code:      strings.Join(sectionLines, "\n"),
+		})
+	}
+	return sections
+}
+
+// mergeIntervals merges overlapping intervals and returns sorted, non-overlapping ranges.
+func mergeIntervals(intervals []struct{ start, end int }) []struct{ start, end int } {
+	if len(intervals) == 0 {
+		return nil
+	}
+	// Sort by start
+	sort.Slice(intervals, func(i, j int) bool {
+		return intervals[i].start < intervals[j].start
+	})
+	merged := []struct{ start, end int }{intervals[0]}
+	for i := 1; i < len(intervals); i++ {
+		last := &merged[len(merged)-1]
+		if intervals[i].start <= last.end+1 {
+			if intervals[i].end > last.end {
+				last.end = intervals[i].end
+			}
+		} else {
+			merged = append(merged, intervals[i])
+		}
+	}
+	return merged
+}
+
 var idMu sync.Mutex
 
 func generateID() string {
