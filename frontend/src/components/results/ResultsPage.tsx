@@ -60,6 +60,9 @@ export default function ResultsPage() {
   const setSelectedIssue = useStore(s => s.setSelectedIssue)
   const project = useStore(s => s.project)
 
+  // 优先使用 scanResult 自带的项目路径（从历史记录加载时没有当前 project）
+  const projectPath = scanResult?.projectPath || project?.path || ''
+
   const [severityFilters, setSeverityFilters] = useState<Set<Severity>>(new Set())
   const [searchQuery, setSearchQuery] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<string>('')
@@ -339,10 +342,14 @@ export default function ResultsPage() {
                   group={group}
                   onSelectIssue={setSelectedIssue}
                   selectedIssue={selectedIssue}
-                  projectPath={project?.path || ''}
+                  projectPath={projectPath}
                   onShowCode={(file, line, ruleName, message, suggestion, severity) => {
-                    setCodePreview({ file, line, project: project?.path || '', entries: [], ruleName, message, suggestion, severity })
-                    api.readFileContext(project?.path || '', file, line, 8)
+                    if (!projectPath) {
+                      setToast('缺少项目路径，无法加载代码上下文')
+                      return
+                    }
+                    setCodePreview({ file, line, project: projectPath, entries: [], ruleName, message, suggestion, severity })
+                    api.readFileContext(projectPath, file, line, 8)
                       .then(res => setCodePreview(prev => prev && prev.file === file && prev.line === line ? { ...prev, entries: res.entries } : prev))
                       .catch(err => setToast('读取文件失败: ' + (err instanceof Error ? err.message : String(err))))
                   }}
