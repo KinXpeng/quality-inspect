@@ -565,6 +565,11 @@ func inferPatternFallback(text string) string {
 	return ""
 }
 
+// InferPatternFallback exposes the heuristic pattern inference for other packages.
+func InferPatternFallback(text string) string {
+	return inferPatternFallback(text)
+}
+
 // OptimizeRules sends an MD rule document to AI and returns structured violations.
 //
 // Performance & reliability (v3 — 2026-07-23):

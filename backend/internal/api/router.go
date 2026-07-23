@@ -1003,6 +1003,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 			violations []ai.AIViolation
 			err        error
 			aiTime     time.Duration
+			lines      []string
 		}
 		results := make(chan reviewResult, len(filesToReview))
 		maxWorkers := 6
@@ -1088,27 +1089,43 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 					return
 				}
 				code := string(codeBytes)
+				lines := strings.Split(code, "\n")
 				if len(strings.TrimSpace(code)) < 50 {
 					atomic.AddInt32(&atomicDone, 1)
-					results <- reviewResult{path: fr.Path}
+					results <- reviewResult{path: fr.Path, lines: lines}
 					return
 				}
 
-				lines := strings.Split(code, "\n")
-
-				// 文件截断：单文件最大 1MB，超过则取首尾各一半
+				// 文件截断：单文件最大 1MB，超过则按行分成两段发送，保持行号与原始文件一致
 				const maxFileBytes = 1 * 1024 * 1024
-				fullCode := code
+				var sections []ai.CodeSection
 				if len(code) > maxFileBytes {
 					half := maxFileBytes / 2
-					fullCode = code[:half] + "\n\n... (中间内容已截断) ...\n\n" + code[len(code)-half:]
-					log.Printf("[AI SCAN] File %s: truncated %d→%d bytes for AI", fr.Path, len(code), len(fullCode))
+					splitIdx := 0
+					accumulated := 0
+					for i, line := range lines {
+						if accumulated < half {
+							accumulated += len(line) + 1
+							splitIdx = i + 1
+						} else {
+							break
+						}
+					}
+					if splitIdx == 0 || splitIdx >= len(lines) {
+						splitIdx = len(lines) / 2
+					}
+					sections = []ai.CodeSection{
+						{StartLine: 1, EndLine: splitIdx, Code: strings.Join(lines[:splitIdx], "\n")},
+						{StartLine: splitIdx + 1, EndLine: len(lines), Code: strings.Join(lines[splitIdx:], "\n")},
+					}
+					log.Printf("[AI SCAN] File %s: split %d lines into 2 sections for AI (%d→%d bytes)", fr.Path, len(lines), len(code), len(sections[0].Code)+len(sections[1].Code))
+				} else {
+					sections = []ai.CodeSection{{
+						StartLine: 1,
+						EndLine:   len(lines),
+						Code:      code,
+					}}
 				}
-				sections := []ai.CodeSection{{
-					StartLine: 1,
-					EndLine:   len(lines),
-					Code:      fullCode,
-				}}
 
 				started := atomic.AddInt32(&atomicStarted, 1)
 				r.progressBus.Publish(checker.ProgressEvent{
@@ -1168,7 +1185,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 					})
 				}
 				results <- reviewResult{
-					path: fr.Path, violations: violations, err: lastErr, aiTime: time.Since(start),
+					path: fr.Path, violations: violations, err: lastErr, aiTime: time.Since(start), lines: lines,
 				}
 			}(fr)
 		}
@@ -1177,10 +1194,12 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		aiFilesDone = 0
 		aiFilesFailed = 0
 		defer close(results)
+		aiFileErrors := make(map[string]string)
 		for i := 0; i < len(filesToReview); i++ {
 			rr := <-results
 			if rr.err != nil {
 				aiFilesFailed++
+				aiFileErrors[rr.path] = rr.err.Error()
 				log.Printf("[AI SCAN] Deep analysis FAILED for %s: %v (%s)", rr.path, rr.err, rr.aiTime)
 				continue
 			}
@@ -1192,6 +1211,34 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 					continue
 				}
 				rule := ruleMap[v.RuleID]
+				if rule.ID == "" {
+					log.Printf("[AI SCAN] Unknown ruleId %s, skip violation", v.RuleID)
+					continue
+				}
+
+				// 校验/修正 AI 返回的行号与代码片段，过滤掉行号/代码对不上的幻觉
+				line, snippet, verified := resolveAIViolationLine(rr.lines, v)
+				if line < 1 || line > len(rr.lines) {
+					log.Printf("[AI SCAN] Skip %s: invalid line %d (file has %d lines)", rr.path, line, len(rr.lines))
+					continue
+				}
+				actualLine := strings.TrimSpace(rr.lines[line-1])
+				if rule.Pattern != "" {
+					if re, err := regexp.Compile(rule.Pattern); err == nil && !re.MatchString(actualLine) {
+						log.Printf("[AI SCAN] Skip %s line %d: actual line does not match rule pattern %s", rr.path, line, rule.Pattern)
+						continue
+					}
+				} else if pattern := ai.InferPatternFallback(rule.Message + rule.BadExample); pattern != "" {
+					if re, err := regexp.Compile(pattern); err == nil && !re.MatchString(actualLine) {
+						log.Printf("[AI SCAN] Skip %s line %d: actual line does not match inferred pattern %s", rr.path, line, pattern)
+						continue
+					}
+				}
+				if !verified && strings.TrimSpace(v.Code) != "" {
+					log.Printf("[AI SCAN] Skip %s line %d: reported code not found in file", rr.path, line)
+					continue
+				}
+
 				severity := normalizeAISeverity(v.Severity, rule)
 				ruleName := v.RuleName
 				if ruleName == "" {
@@ -1208,11 +1255,33 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 					Category:   category,
 					Severity:   severity,
 					File:       rr.path,
-					Line:       v.Line,
+					Line:       line,
 					Message:    v.Message,
 					Suggestion: v.Suggestion,
-					Snippet:    v.Code,
+					Snippet:    snippet,
 				})
+			}
+		}
+
+		// 根据最终 AI 问题重新统计每个文件的问题数（fileReports 初始化时全为 0）
+		fileReportMap := make(map[string]*models.FileReport, len(fileReports))
+		for i := range fileReports {
+			fileReportMap[fileReports[i].Path] = &fileReports[i]
+		}
+		for _, issue := range allIssues {
+			fr := fileReportMap[issue.File]
+			if fr == nil {
+				continue
+			}
+			fr.IssuesFound++
+			if fr.BySeverity == nil {
+				fr.BySeverity = make(map[models.Severity]int)
+			}
+			fr.BySeverity[issue.Severity]++
+		}
+		for path, errMsg := range aiFileErrors {
+			if fr := fileReportMap[path]; fr != nil {
+				fr.Error = errMsg
 			}
 		}
 		log.Printf("[AI SCAN] Deep analysis done: %d files in %s — %d ok, %d failed",
@@ -1287,6 +1356,54 @@ func normalizeAISeverity(raw string, rule models.CheckRule) models.Severity {
 		return rule.Severity
 	}
 	return models.SeverityWarning
+}
+
+// resolveAIViolationLine 把 AI 返回的 line/code 与真实文件内容对齐。
+// 如果 AI 给出的代码能在文件中找到，就修正行号为实际所在行；
+// 如果代码完全对不上，返回 verified=false，供上层过滤幻觉。
+func resolveAIViolationLine(fileLines []string, v ai.AIViolation) (line int, snippet string, verified bool) {
+	n := len(fileLines)
+	if n == 0 {
+		return v.Line, strings.TrimSpace(v.Code), false
+	}
+
+	line = v.Line
+	if line < 1 || line > n {
+		line = 1
+	}
+	snippet = strings.TrimSpace(fileLines[line-1])
+
+	code := strings.TrimSpace(v.Code)
+	if code == "" {
+		if v.Line >= 1 && v.Line <= n {
+			return v.Line, snippet, false
+		}
+		return line, snippet, false
+	}
+
+	normCode := collapseWhitespace(code)
+	normSnippet := collapseWhitespace(snippet)
+	if strings.Contains(normSnippet, normCode) || strings.Contains(normCode, normSnippet) {
+		if v.Line >= 1 && v.Line <= n {
+			return v.Line, snippet, true
+		}
+		return line, snippet, true
+	}
+
+	for i, l := range fileLines {
+		if strings.Contains(collapseWhitespace(l), normCode) {
+			return i + 1, strings.TrimSpace(l), true
+		}
+	}
+
+	if v.Line >= 1 && v.Line <= n {
+		return v.Line, snippet, false
+	}
+	return 1, snippet, false
+}
+
+func collapseWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func (r *Router) handleDetectProject(w http.ResponseWriter, req *http.Request) {
