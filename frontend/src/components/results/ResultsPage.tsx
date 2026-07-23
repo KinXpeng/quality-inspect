@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
 import * as api from '../../services/api'
+import Modal from '../common/Modal'
 import {
   AlertTriangle, AlertCircle, Info, HelpCircle, Search,
   ChevronDown, ChevronRight, FileText, BarChart3, Filter,
@@ -439,7 +440,7 @@ function CodePreviewModal({
   const fileName = file.split('/').pop() || file
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={onClose}>
+    <Modal open={true} onClose={onClose}>
       <div
         className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-3xl max-h-[85vh] flex flex-col animate-scale-in"
         onClick={e => e.stopPropagation()}
@@ -523,7 +524,7 @@ function CodePreviewModal({
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   )
 }
 

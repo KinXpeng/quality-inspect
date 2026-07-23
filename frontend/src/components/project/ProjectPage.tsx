@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
 import * as api from '../../services/api'
 import type { FsEntry, FsListResponse } from '../../services/api'
+import Modal from '../common/Modal'
 import {
   FolderOpen, Search, Zap, Code2, Wrench, Files,
   Clock, ChevronRight, AlertCircle, Loader2, History,
@@ -411,12 +412,11 @@ export default function ProjectPage() {
       </div>
 
       {/* === 目录树浏览器 Modal === */}
-      {showBrowser && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-hidden !mt-0">
-          <div
-            className="bg-white rounded-xl shadow-modal w-full max-w-3xl flex flex-col dark:bg-surface-900 animate-scale-in"
-            style={{ maxHeight: 'calc(100vh - 2rem)' }}
-          >
+      <Modal open={showBrowser} onClose={() => setShowBrowser(false)}>
+        <div
+          className="bg-white rounded-xl shadow-modal w-full max-w-3xl flex flex-col dark:bg-surface-900 animate-scale-in"
+          style={{ maxHeight: 'calc(100vh - 2rem)' }}
+        >
             {/* Header */}
             <div className="flex items-center justify-between px-5 py-3 border-b border-surface-200 flex-shrink-0 dark:border-surface-800">
               <div className="flex items-center gap-2">
@@ -588,8 +588,7 @@ export default function ProjectPage() {
               </span>
             </div>
           </div>
-        </div>
-      )}
+      </Modal>
 
       {/* No project loaded */}
       {!project && !detecting && (

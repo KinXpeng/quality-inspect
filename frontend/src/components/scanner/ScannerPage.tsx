@@ -7,6 +7,7 @@ import {
   CheckSquare, Square, Layers, FileCode, X, AlertTriangle, Sparkles,
 } from 'lucide-react'
 import clsx from 'clsx'
+import Modal from '../common/Modal'
 import {
   RULE_CATEGORY_LABELS,
   type RuleCategory, type Severity,
@@ -585,9 +586,8 @@ export default function ScannerPage() {
       </div>
 
       {/* 扫描确认弹窗 */}
-      {showConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in">
+      <Modal open={showConfirm} onClose={() => setShowConfirm(false)}>
+        <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in">
             {/* Header */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-surface-200 dark:border-surface-800">
               <div className="flex items-center gap-2">
@@ -708,8 +708,7 @@ export default function ScannerPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+      </Modal>
     </div>
   )
 }
