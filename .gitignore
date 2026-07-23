@@ -1,13 +1,25 @@
 node_modules/
 dist/
 dist-backend/
+dist-electron/
 release/
 frontend/dist/
 frontend/node_modules/
 *.exe
+*.exe~
 *.log
 .DS_Store
 Thumbs.db
+
+# === IDE / dev tools ===
+.workbuddy/
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# === Vite dev server cache ===
+frontend/vite.config.ts.timestamp-*.mjs
 
 # === User data and private configuration ===
 # 本地数据库 — 包含用户的 AI key、规则、扫描历史等隐私数据
@@ -24,6 +36,9 @@ custom-rules.json
 # Local scan output and logs
 scan-history/
 *.scan-cache.json
+
+# Build artifact directories
+backend/bin/
 
 # === Tracked files (explicitly NOT ignored) ===
 # 空 schema 模板 — 包含数据库表结构但无任何用户数据，可以提交到 git
