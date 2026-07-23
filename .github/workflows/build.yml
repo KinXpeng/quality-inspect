@@ -31,6 +31,7 @@ jobs:
             platform: mac
             goarch: amd64
             goos: darwin
+            electron_arch: x64
             artifact_name: qcheck-mac-x64
             artifact_pattern: 'dist-electron/*.dmg'
 
@@ -39,6 +40,7 @@ jobs:
             platform: mac
             goarch: arm64
             goos: darwin
+            electron_arch: arm64
             artifact_name: qcheck-mac-arm64
             artifact_pattern: 'dist-electron/*.dmg'
 
@@ -90,12 +92,13 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
 
       # ---- Package with electron-builder ----
+      # 显式指定架构，避免 electron-builder 按 runner 默认架构打包
       - name: Package with electron-builder
-        run: npx electron-builder --${{ matrix.platform }} --publish never
+        run: npx electron-builder --${{ matrix.platform }} --${{ matrix.electron_arch }} --publish never
         env:
           # macOS 无 Apple 开发者证书时关闭自动签名，否则 codesign 会失败
           CSC_IDENTITY_AUTO_DISCOVERY: false
-          # 显式指定架构，与 Go 二进制保持一致（macOS-13 为 Intel x64）
+          # 与 Go 二进制保持一致（macOS-13 为 Intel x64，macos-latest 为 ARM64）
           ARCH: ${{ matrix.goarch }}
 
       # ---- Upload artifacts ----
