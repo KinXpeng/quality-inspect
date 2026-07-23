@@ -16,268 +16,301 @@ const PREFERRED_BACKEND_PORT = 9527
  * 优先 exe 同目录，找不到就尝试工作目录。
  */
 function readPortFile() {
-  const candidates = []
-  try {
-    if (process.resourcesPath) {
-      candidates.push(path.join(process.resourcesPath, 'backend', '.backend-port'))
-      candidates.push(path.join(path.dirname(process.execPath), '.backend-port'))
-    }
-  } catch (_) { /* ignore */ }
-  candidates.push(path.join(__dirname, '..', 'dist-backend', '.backend-port'))
-  candidates.push(path.join(__dirname, '..', '.backend-port'))
-  candidates.push(path.join(process.cwd(), '.backend-port'))
+	const candidates = []
+	try {
+		if (process.resourcesPath) {
+			candidates.push(
+				path.join(process.resourcesPath, 'backend', '.backend-port')
+			)
+			candidates.push(
+				path.join(path.dirname(process.execPath), '.backend-port')
+			)
+		}
+	} catch (_) {
+		/* ignore */
+	}
+	candidates.push(path.join(__dirname, '..', 'dist-backend', '.backend-port'))
+	candidates.push(path.join(__dirname, '..', '.backend-port'))
+	candidates.push(path.join(process.cwd(), '.backend-port'))
 
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) {
-        const content = fs.readFileSync(p, 'utf8').trim()
-        const port = parseInt(content, 10)
-        if (port > 0 && port < 65536) {
-          return port
-        }
-      }
-    } catch (_) { /* ignore */ }
-  }
-  return null
+	for (const p of candidates) {
+		try {
+			if (fs.existsSync(p)) {
+				const content = fs.readFileSync(p, 'utf8').trim()
+				const port = parseInt(content, 10)
+				if (port > 0 && port < 65536) {
+					return port
+				}
+			}
+		} catch (_) {
+			/* ignore */
+		}
+	}
+	return null
 }
 
 function startBackend() {
-  const isWin = process.platform === 'win32'
-  let backendPath, frontendDir
+	const isWin = process.platform === 'win32'
+	let backendPath, frontendDir
 
-  if (isDev) {
-    backendPath = path.join(__dirname, '..', 'dist-backend', isWin ? 'qcheck-server.exe' : 'qcheck-server')
-  } else {
-    backendPath = path.join(process.resourcesPath, 'backend', isWin ? 'qcheck-server.exe' : 'qcheck-server')
-    // 生产模式下前端 dist 在同级目录
-    frontendDir = path.join(process.resourcesPath, 'dist')
-  }
+	if (isDev) {
+		backendPath = path.join(
+			__dirname,
+			'..',
+			'dist-backend',
+			isWin ? 'qcheck-server.exe' : 'qcheck-server'
+		)
+	} else {
+		backendPath = path.join(
+			process.resourcesPath,
+			'backend',
+			isWin ? 'qcheck-server.exe' : 'qcheck-server'
+		)
+		// 生产模式下前端 dist 在同级目录
+		frontendDir = path.join(process.resourcesPath, 'dist')
+	}
 
-  // 构建启动参数 —— 传入首选端口，后端会自动 fallback 到可用端口
-  const args = ['-port', String(PREFERRED_BACKEND_PORT)]
-  if (!isDev && frontendDir) {
-    // Go flag 使用 - 前缀的 kebab-case
-    args.push('-serve', '-frontend-dir', frontendDir.replace(/\\/g, '/'))
-  }
+	// 构建启动参数 —— 传入首选端口，后端会自动 fallback 到可用端口
+	const args = ['-port', String(PREFERRED_BACKEND_PORT)]
+	if (!isDev && frontendDir) {
+		// Go flag 使用 - 前缀的 kebab-case
+		args.push('-serve', '-frontend-dir', frontendDir.replace(/\\/g, '/'))
+	}
 
-  console.log(`[QCheck] Starting backend: ${backendPath} ${args.join(' ')}`)
+	console.log(`[QCheck] Starting backend: ${backendPath} ${args.join(' ')}`)
 
-  try {
-    backendProcess = spawn(backendPath, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env },
-      windowsHide: true,
-    })
+	try {
+		backendProcess = spawn(backendPath, args, {
+			stdio: ['pipe', 'pipe', 'pipe'],
+			env: { ...process.env },
+			windowsHide: true
+		})
 
-    // 监听后端 stdout —— 用于尽早发现后端就绪信号、提取实际端口
-    let stdoutBuffer = ''
-    backendProcess.stdout.on('data', (data) => {
-      const text = data.toString()
-      stdoutBuffer += text
-      console.log('[Backend]', text.trim())
+		// 监听后端 stdout —— 用于尽早发现后端就绪信号、提取实际端口
+		let stdoutBuffer = ''
+		backendProcess.stdout.on('data', data => {
+			const text = data.toString()
+			stdoutBuffer += text
+			console.log('[Backend]', text.trim())
 
-      // 解析后端写入的端口文件（fallback 机制）
-      const port = readPortFile()
-      if (port && port !== actualBackendPort) {
-        actualBackendPort = port
-        console.log(`[QCheck] Detected backend port: ${actualBackendPort}`)
-        // 通知渲染进程端口已变更
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('backend-port-changed', actualBackendPort)
-        }
-      }
-    })
+			// 解析后端写入的端口文件（fallback 机制）
+			const port = readPortFile()
+			if (port && port !== actualBackendPort) {
+				actualBackendPort = port
+				console.log(`[QCheck] Detected backend port: ${actualBackendPort}`)
+				// 通知渲染进程端口已变更
+				if (mainWindow && !mainWindow.isDestroyed()) {
+					mainWindow.webContents.send('backend-port-changed', actualBackendPort)
+				}
+			}
+		})
 
-    backendProcess.stderr.on('data', (data) => {
-      console.error('[Backend]', data.toString().trim())
-    })
+		backendProcess.stderr.on('data', data => {
+			console.error('[Backend]', data.toString().trim())
+		})
 
-    backendProcess.on('error', (err) => {
-      console.error('[QCheck] Failed to start backend:', err.message)
-    })
+		backendProcess.on('error', err => {
+			console.error('[QCheck] Failed to start backend:', err.message)
+		})
 
-    backendProcess.on('close', (code) => {
-      console.log('[QCheck] Backend exited with code:', code)
-    })
-  } catch (e) {
-    console.error('[QCheck] Backend start error:', e.message)
-  }
+		backendProcess.on('close', code => {
+			console.log('[QCheck] Backend exited with code:', code)
+		})
+	} catch (e) {
+		console.error('[QCheck] Backend start error:', e.message)
+	}
 }
 
 function stopBackend() {
-  if (backendProcess) {
-    console.log('[QCheck] Stopping backend...')
-    backendProcess.kill()
-    backendProcess = null
-  }
+	if (backendProcess) {
+		console.log('[QCheck] Stopping backend...')
+		backendProcess.kill()
+		backendProcess = null
+	}
 }
 
 /** 等待后端就绪（轮询 /api/rules/builtin，使用实际端口） */
 function waitForBackend(maxAttempts = 60) {
-  return new Promise((resolve, reject) => {
-    let attempts = 0
-    const check = () => {
-      attempts++
-      // 每次都从端口文件读取最新端口（后端可能因占用而切换）
-      const port = readPortFile() || actualBackendPort
-      actualBackendPort = port
-      const req = http.get(`http://127.0.0.1:${port}/api/rules/builtin`, (res) => {
-        if (res.statusCode === 200) {
-          console.log(`[QCheck] Backend is ready on port ${port}`)
-          resolve()
-        } else if (attempts < maxAttempts) {
-          setTimeout(check, 500)
-        } else {
-          reject(new Error(`Backend responded with ${res.statusCode}`))
-        }
-      })
-      req.on('error', () => {
-        if (attempts < maxAttempts) {
-          setTimeout(check, 500)
-        } else {
-          reject(new Error('Backend did not become ready in time'))
-        }
-      })
-      req.setTimeout(2000, () => {
-        req.destroy()
-        if (attempts < maxAttempts) {
-          setTimeout(check, 500)
-        }
-      })
-    }
-    check()
-  })
+	return new Promise((resolve, reject) => {
+		let attempts = 0
+		const check = () => {
+			attempts++
+			// 每次都从端口文件读取最新端口（后端可能因占用而切换）
+			const port = readPortFile() || actualBackendPort
+			actualBackendPort = port
+			const req = http.get(
+				`http://127.0.0.1:${port}/api/rules/builtin`,
+				res => {
+					if (res.statusCode === 200) {
+						console.log(`[QCheck] Backend is ready on port ${port}`)
+						resolve()
+					} else if (attempts < maxAttempts) {
+						setTimeout(check, 500)
+					} else {
+						reject(new Error(`Backend responded with ${res.statusCode}`))
+					}
+				}
+			)
+			req.on('error', () => {
+				if (attempts < maxAttempts) {
+					setTimeout(check, 500)
+				} else {
+					reject(new Error('Backend did not become ready in time'))
+				}
+			})
+			req.setTimeout(2000, () => {
+				req.destroy()
+				if (attempts < maxAttempts) {
+					setTimeout(check, 500)
+				}
+			})
+		}
+		check()
+	})
 }
 
 function resolveIconPath() {
-  // 开发环境：从源码目录读取 logo
-  // 生产环境：从打包资源目录读取（extraResources 已单独打包 logo.png）
-  if (isDev) {
-    return path.join(__dirname, '..', 'frontend', 'src', 'assets', 'images', 'logo.png')
-  }
-  // 生产环境：extraResources 中配置了 "from": "...logo.png", "to": "logo.png"
-  // 所以 logo.png 会被打包到 resourcesPath/logo.png
-  const candidates = [
-    path.join(process.resourcesPath, 'logo.png'),
-    path.join(process.resourcesPath, 'dist', 'logo.png'),
-  ]
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) return p
-    } catch (_) { /* ignore */ }
-  }
-  return undefined
+	// 开发环境：从源码目录读取 logo
+	// 生产环境：从打包资源目录读取（extraResources 已单独打包 logo.png）
+	if (isDev) {
+		return path.join(
+			__dirname,
+			'..',
+			'frontend',
+			'src',
+			'assets',
+			'images',
+			'logo.png'
+		)
+	}
+	// 生产环境：extraResources 中配置了 "from": "...logo.png", "to": "logo.png"
+	// 所以 logo.png 会被打包到 resourcesPath/logo.png
+	const candidates = [
+		path.join(process.resourcesPath, 'logo.png'),
+		path.join(process.resourcesPath, 'dist', 'logo.png')
+	]
+	for (const p of candidates) {
+		try {
+			if (fs.existsSync(p)) return p
+		} catch (_) {
+			/* ignore */
+		}
+	}
+	return undefined
 }
 
 /** 通知渲染进程当前窗口最大化状态 */
 function sendMaximizedState() {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('window-maximized-changed', mainWindow.isMaximized())
-  }
+	if (mainWindow && !mainWindow.isDestroyed()) {
+		mainWindow.webContents.send(
+			'window-maximized-changed',
+			mainWindow.isMaximized()
+		)
+	}
 }
 
 function createWindow() {
-  const iconPath = resolveIconPath()
-  mainWindow = new BrowserWindow({
-    width: 1400,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 680,
-    title: 'QCheck - 代码质量检测',
-    // 应用窗口图标 —— 使用项目自定义 logo
-    ...(iconPath ? { icon: iconPath } : {}),
-    // frame: false 隐藏系统原生标题栏，由前端自定义标题栏替代
-    // 这样标题栏背景色能与应用内容完全融合
-    frame: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      nodeIntegration: false,
-      contextIsolation: true,
-    },
-    autoHideMenuBar: true,
-  })
+	const iconPath = resolveIconPath()
+	mainWindow = new BrowserWindow({
+		width: 1400,
+		height: 900,
+		minWidth: 1024,
+		minHeight: 680,
+		title: 'QCheck - 代码质量检测',
+		// 应用窗口图标 —— 使用项目自定义 logo
+		...(iconPath ? { icon: iconPath } : {}),
+		// frame: false 隐藏系统原生标题栏，由前端自定义标题栏替代
+		// 这样标题栏背景色能与应用内容完全融合
+		frame: false,
+		webPreferences: {
+			preload: path.join(__dirname, 'preload.cjs'),
+			nodeIntegration: false,
+			contextIsolation: true
+		},
+		autoHideMenuBar: true
+	})
 
-  // 窗口最大化/还原状态变化时通知渲染进程
-  mainWindow.on('maximize', sendMaximizedState)
-  mainWindow.on('unmaximize', sendMaximizedState)
+	// 窗口最大化/还原状态变化时通知渲染进程
+	mainWindow.on('maximize', sendMaximizedState)
+	mainWindow.on('unmaximize', sendMaximizedState)
 
-  if (isDev) {
-    mainWindow.loadURL('http://localhost:5173')
-    mainWindow.webContents.openDevTools({ mode: 'detach' })
-  } else {
-    // 使用后端实际启动的端口（可能是 9527 也可能是因占用而 fallback 的端口）
-    mainWindow.loadURL(`http://127.0.0.1:${actualBackendPort}`)
-  }
+	if (isDev) {
+		mainWindow.loadURL('http://localhost:5173')
+		mainWindow.webContents.openDevTools({ mode: 'detach' })
+	} else {
+		// 使用后端实际启动的端口（可能是 9527 也可能是因占用而 fallback 的端口）
+		mainWindow.loadURL(`http://127.0.0.1:${actualBackendPort}`)
+	}
 
-  mainWindow.on('closed', () => {
-    mainWindow = null
-  })
+	mainWindow.on('closed', () => {
+		mainWindow = null
+	})
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
-    return { action: 'deny' }
-  })
+	mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+		shell.openExternal(url)
+		return { action: 'deny' }
+	})
 }
 
 app.whenReady().then(async () => {
-  ipcMain.handle('select-directory', async () => {
-    if (!mainWindow) return null
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: '选择项目目录',
-      properties: ['openDirectory'],
-    })
-    if (result.canceled || result.filePaths.length === 0) return null
-    return result.filePaths[0]
-  })
+	ipcMain.handle('select-directory', async () => {
+		if (!mainWindow) return null
+		const result = await dialog.showOpenDialog(mainWindow, {
+			title: '选择项目目录',
+			properties: ['openDirectory']
+		})
+		if (result.canceled || result.filePaths.length === 0) return null
+		return result.filePaths[0]
+	})
 
-  ipcMain.handle('get-app-version', () => app.getVersion())
+	ipcMain.handle('get-app-version', () => app.getVersion())
 
-  // 前端查询实际后端端口（端口可能因占用而被自动切换）
-  ipcMain.handle('get-backend-port', () => {
-    // 优先从端口文件读（最新值），fallback 到内存值
-    return readPortFile() || actualBackendPort
-  })
+	// 前端查询实际后端端口（端口可能因占用而被自动切换）
+	ipcMain.handle('get-backend-port', () => {
+		// 优先从端口文件读（最新值），fallback 到内存值
+		return readPortFile() || actualBackendPort
+	})
 
-  // 窗口控制（frame: false 模式下由前端自定义标题栏的按钮触发）
-  ipcMain.on('window-minimize', () => {
-    if (mainWindow) mainWindow.minimize()
-  })
-  ipcMain.on('window-maximize', () => {
-    if (!mainWindow) return
-    mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize()
-  })
-  ipcMain.on('window-close', () => {
-    if (mainWindow) mainWindow.close()
-  })
-  // 前端查询当前窗口最大化状态
-  ipcMain.handle('window-is-maximized', () => {
-    return mainWindow ? mainWindow.isMaximized() : false
-  })
+	// 窗口控制（frame: false 模式下由前端自定义标题栏的按钮触发）
+	ipcMain.on('window-minimize', () => {
+		if (mainWindow) mainWindow.minimize()
+	})
+	ipcMain.on('window-maximize', () => {
+		if (!mainWindow) return
+		mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize()
+	})
+	ipcMain.on('window-close', () => {
+		if (mainWindow) mainWindow.close()
+	})
+	// 前端查询当前窗口最大化状态
+	ipcMain.handle('window-is-maximized', () => {
+		return mainWindow ? mainWindow.isMaximized() : false
+	})
 
-  if (!isDev) {
-    startBackend()
-    try {
-      await waitForBackend()
-    } catch (err) {
-      console.error('[QCheck] Backend wait error:', err.message)
-    }
-  }
-  createWindow()
+	if (!isDev) {
+		startBackend()
+		try {
+			await waitForBackend()
+		} catch (err) {
+			console.error('[QCheck] Backend wait error:', err.message)
+		}
+	}
+	createWindow()
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
-    }
-  })
+	app.on('activate', () => {
+		if (BrowserWindow.getAllWindows().length === 0) {
+			createWindow()
+		}
+	})
 })
 
 app.on('window-all-closed', () => {
-  stopBackend()
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
+	stopBackend()
+	if (process.platform !== 'darwin') {
+		app.quit()
+	}
 })
 
 app.on('before-quit', () => {
-  stopBackend()
+	stopBackend()
 })

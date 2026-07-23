@@ -98,6 +98,9 @@ export default {
         'spin-slow':     'spin 2.5s linear infinite',
         'pulse-soft':    'pulseSoft 2s ease-in-out infinite',
         'theme-in':      'themeIn 0.4s ease-out',
+        'glow-pulse':    'glowPulse 3s ease-in-out infinite',
+        'scan-down':     'scanDown 4s linear infinite',
+        'float':         'float 6s ease-in-out infinite',
       },
       keyframes: {
         fadeIn: {
@@ -127,6 +130,18 @@ export default {
         themeIn: {
           '0%':   { opacity: '0', transform: 'rotate(-90deg) scale(0.5)' },
           '100%': { opacity: '1', transform: 'rotate(0deg) scale(1)' },
+        },
+        glowPulse: {
+          '0%, 100%': { boxShadow: '0 0 20px -5px rgb(58 69 232 / 0.2), 0 0 0 1px rgb(58 69 232 / 0.15)' },
+          '50%':      { boxShadow: '0 0 35px -5px rgb(58 69 232 / 0.4), 0 0 0 1px rgb(58 69 232 / 0.3)' },
+        },
+        scanDown: {
+          '0%':   { transform: 'translateY(-100%)' },
+          '100%': { transform: 'translateY(400%)' },
+        },
+        float: {
+          '0%, 100%': { transform: 'translateY(0px)' },
+          '50%':      { transform: 'translateY(-10px)' },
         },
       },
       transitionTimingFunction: {

@@ -327,6 +327,13 @@
   .dark .text-gradient-brand {
     background-image: linear-gradient(135deg, theme('colors.brand.400'), theme('colors.brand.200'));
   }
+  .text-gradient-cyber {
+    @apply bg-clip-text text-transparent;
+    background-image: linear-gradient(135deg, theme('colors.brand.500'), theme('colors.accent.500'));
+  }
+  .dark .text-gradient-cyber {
+    background-image: linear-gradient(135deg, theme('colors.brand.400'), theme('colors.accent.400'));
+  }
 
   /* 页面进入动画 */
   .page-enter {
@@ -340,5 +347,79 @@
   }
   .dark .bg-grid {
     background-image: theme('backgroundImage.grid-dark');
+  }
+
+  /* 点阵背景 - 更有科技感 */
+  .bg-dot-matrix {
+    background-image: radial-gradient(circle, rgb(0 0 0 / 0.08) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+  .dark .bg-dot-matrix {
+    background-image: radial-gradient(circle, rgb(255 255 255 / 0.06) 1px, transparent 1px);
+  }
+
+  /* 扫描线效果 */
+  .bg-scan-line {
+    background-image: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgb(0 0 0 / 0.015) 2px,
+      rgb(0 0 0 / 0.015) 4px
+    );
+  }
+  .dark .bg-scan-line {
+    background-image: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgb(255 255 255 / 0.02) 2px,
+      rgb(255 255 255 / 0.02) 4px
+    );
+  }
+
+  /* 发光边框 */
+  .border-glow-brand {
+    box-shadow: 0 0 0 1px rgb(58 69 232 / 0.2), 0 0 15px -5px rgb(58 69 232 / 0.15);
+  }
+  .dark .border-glow-brand {
+    box-shadow: 0 0 0 1px rgb(110 143 255 / 0.25), 0 0 20px -5px rgb(110 143 255 / 0.15);
+  }
+  .border-glow-accent {
+    box-shadow: 0 0 0 1px rgb(26 181 101 / 0.2), 0 0 15px -5px rgb(26 181 101 / 0.15);
+  }
+  .dark .border-glow-accent {
+    box-shadow: 0 0 0 1px rgb(63 210 130 / 0.25), 0 0 20px -5px rgb(63 210 130 / 0.15);
+  }
+
+  /* 数据面板装饰角标 */
+  .panel-corners::before,
+  .panel-corners::after {
+    content: '';
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .panel-corners::before {
+    top: -1px;
+    left: -1px;
+    border-top: 2px solid theme('colors.brand.400');
+    border-left: 2px solid theme('colors.brand.400');
+    border-radius: 4px 0 0 0;
+  }
+  .panel-corners::after {
+    bottom: -1px;
+    right: -1px;
+    border-bottom: 2px solid theme('colors.brand.400');
+    border-right: 2px solid theme('colors.brand.400');
+    border-radius: 0 0 4px 0;
+  }
+  .dark .panel-corners::before {
+    border-color: theme('colors.brand.500');
+  }
+  .dark .panel-corners::after {
+    border-color: theme('colors.brand.500');
   }
 }
