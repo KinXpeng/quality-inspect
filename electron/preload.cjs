@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('backend-port-changed', listener)
     return () => ipcRenderer.removeListener('backend-port-changed', listener)
   },
+  onBackendError: (callback) => {
+    const listener = (_event, message) => callback(message)
+    ipcRenderer.on('backend-error', listener)
+    return () => ipcRenderer.removeListener('backend-error', listener)
+  },
 
   // Window controls（frame: false 模式）
   minimizeWindow: () => ipcRenderer.send('window-minimize'),

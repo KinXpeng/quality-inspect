@@ -366,14 +366,19 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 		// 验证 Pattern 是否能编译，避免保存无效正则
 		if pattern != "" {
 			if _, err := regexpCompileCheck(pattern); err != nil {
-				log.Printf("[Router] AI 生成的 pattern 无效 (%s): %v, fallback to inferPattern", ruleID, err)
-				pattern = inferPattern(v.Message + v.Code)
+				log.Printf("[Router] AI 生成的 pattern 无效 (%s): %v, 丢弃该 pattern", ruleID, err)
+				pattern = ""
 			}
 		}
-		// 最终兜底：如果还是空 pattern，提取 message 中第一个英文/中文关键字作为宽泛 pattern
-		// 避免规则被 checker 完全跳过（"正则表达式为空"），让规则至少能在某种范围内匹配
+		// 语义/命名类规则不生成 fallback regex pattern，留空交给 AI 语义分析。
+		// 否则 fallbackKeywordPattern 会将 "KnowledgeColumn""Legal" 等普通单词
+		// 生硬匹配为"中英混合命名""kebab-case 命名""拼音命名"等假阳性。
 		if pattern == "" {
-			pattern = fallbackKeywordPattern(v.RuleName, v.Message)
+			if isSemanticRule(v.RuleName, v.Message, v.Suggestion) {
+				log.Printf("[Router] Rule %s (%s) is semantic/naming — leaving pattern empty for AI-only analysis", ruleID, v.RuleName)
+			} else {
+				pattern = fallbackKeywordPattern(v.RuleName, v.Message)
+			}
 		}
 
 		ruleName := v.RuleName
@@ -493,6 +498,7 @@ func inferPattern(text string) string {
 	return ""
 }
 
+
 // regexpCompileCheck validates a regex pattern by attempting to compile it.
 // Returns nil on success, or the compile error.
 func regexpCompileCheck(pattern string) (*regexp.Regexp, error) {
@@ -531,6 +537,33 @@ func fallbackKeywordPattern(ruleName, message string) string {
 
 	return ""
 }
+
+// isSemanticRule detects naming/semantic rules that should NOT be enforced
+// via regex patterns. These rules require AI-level semantic understanding —
+// e.g. "禁止中英混合命名" would flag name:'KnowledgeColumn' as a false positive
+// if enforced by a naive regex like \bKnowledgeColumn\b.
+func isSemanticRule(ruleName, message, suggestion string) bool {
+	combined := strings.ToLower(ruleName + " " + message + " " + suggestion)
+	semanticKeywords := []string{
+		"命名", "命名规范", "变量名", "函数名", "类名", "组件名", "参数名",
+		"拼音", "pinyin",
+		"中英混合", "中英混排", "chinese english", "mixed language",
+		"kebab", "kebab-case", "连字符",
+		"camel", "驼峰", "camelcase", "pascal", "pascalcase",
+		"snake", "snake_case", "下划线",
+		"文件夹", "folder", "directory", "文件命名",
+		"语义", "semantic", "可读", "readability",
+		"命名风格", "naming style", "naming convention",
+		"禁止数字", "数字开头", "number prefix",
+	}
+	for _, kw := range semanticKeywords {
+		if strings.Contains(combined, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 
 // DELETE /api/rules/custom — 删除所有自定义规则
 func (r *Router) handleCustomRules(w http.ResponseWriter, req *http.Request) {
@@ -804,6 +837,12 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// 建立规则映射，用于 AI 返回结果中补全/校准 ruleName/category/severity
+	ruleMap := make(map[string]models.CheckRule, len(applicableRules))
+	for _, rule := range applicableRules {
+		ruleMap[rule.ID] = rule
+	}
+
 	// 扫描文件
 	fileList, err := scanner.ScanFiles(absPath, scanReq.FileFilter)
 	if err != nil {
@@ -829,134 +868,136 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// 用正则做快速预筛（只筛出有 Pattern 的规则），找出可能有问题 的文件
-	// 关键：当用户明确指定了 ruleIds（hasFilter=true），就视为用户主动启用这些规则，
-	// 不再二次过滤 rule.Enabled；只有当用户没指定时（如默认扫描），才按 Enabled 过滤
-	regexRules := make([]models.CheckRule, 0, len(applicableRules))
-	for _, rule := range applicableRules {
-		if rule.Pattern == "" {
-			continue
-		}
-		if hasFilter || rule.Enabled {
-			regexRules = append(regexRules, rule)
-		}
-	}
-
-	engine := checker.NewEngine(regexRules)
-	engine.OnProgress = func(ev checker.ProgressEvent) {
-		r.progressBus.Publish(ev)
-	}
-	// 关键：捕获 regex 找到的问题作为基线（防止 AI 审查失败/超时/返回空 时丢失结果）
-	regexIssues, fileReports := engine.RunChecks(absPath, fileList.Files, regexRules)
-	log.Printf("[AI SCAN] Regex pre-filter found %d issues across %d files", len(regexIssues), len(fileReports))
-
 	// ============================================================
-	// 新架构：智能评分 → AI 批量分诊 → AI 聚焦深析
+	// 纯 AI 驱动扫描架构：不依赖正则，全部通过 AI 智能分析
+	// 阶段 1: AI 分诊（文件+规则 → 选出候选文件）
+	// 阶段 2: AI 深析（文件内容+全部规则 → 找出违规）
 	// ============================================================
 
-	// 阶段 0: 以 regex 结果为基线
-	allIssues := make([]models.ScanIssue, 0, len(regexIssues))
+	// 构建 fileReports（每个文件一条记录，不涉及正则预扫）
+	fileReports := make([]models.FileReport, 0, len(fileList.Files))
+	for _, f := range fileList.Files {
+		fileReports = append(fileReports, models.FileReport{
+			Path:         f,
+			RulesApplied: len(applicableRules),
+			IssuesFound:  0,
+			BySeverity:   make(map[models.Severity]int),
+		})
+	}
+
+	// 初始化结果集
+	allIssues := make([]models.ScanIssue, 0)
 	issueOffset := 0
-	for _, iss := range regexIssues {
-		issueOffset++
-		iss.ID = fmt.Sprintf("ISSUE-%d", issueOffset)
-		allIssues = append(allIssues, iss)
-	}
-	log.Printf("[AI SCAN] Baseline: %d regex issues included", len(regexIssues))
-
-	// 阶段 1: 智能评分 — 按密度、严重度、规则多样性综合排序
-	scoredFiles := checker.ScoreFileReports(fileReports, regexIssues, fileList.TotalFiles)
-	log.Printf("[AI SCAN] Scored %d files for AI triage", len(scoredFiles))
 
 	// AI 状态默认值
 	aiStatus := "success"
 	aiFilesDone := 0
 	aiFilesFailed := 0
 
-	if len(scoredFiles) > 0 {
-
-	// 阶段 2: AI 批量分诊 — 1 次 API 调用判断哪些文件值得深度分析
-	triageTopN := 20
-	triageSummaries := checker.FileSummariesForTriage(scoredFiles, triageTopN)
-	maxDeepFiles := 8
-	customOnlyRules := 0
-	for _, rule := range applicableRules {
-		if rule.Pattern == "" {
-			customOnlyRules++
+	if len(fileList.Files) == 0 {
+		log.Printf("[AI SCAN] No files to scan")
+		r.progressBus.Publish(checker.ProgressEvent{Type: "done", Phase: "ai", Message: "没有可扫描的文件"})
+	} else {
+		// ============================================================
+		// 阶段 1: AI 智能分诊
+		// 将全部文件路径 + 全部规则定义发给 AI，由 AI 根据规则语义
+		// 智能选出最需要深度分析的文件。不再依赖正则匹配。
+		// ============================================================
+		maxDeepFiles := 30
+		if len(applicableRules) > 20 {
+			maxDeepFiles = 40 // 规则多时多分析一些文件
 		}
-	}
-	if customOnlyRules > 0 {
-		maxDeepFiles = 10
-	}
-
-	r.progressBus.Publish(checker.ProgressEvent{
-		Type: "ai-start", Phase: "triage",
-		Current: 0, Total: 1,
-		Message: fmt.Sprintf("AI 批量分诊：从 %d 个候选文件中筛选...", len(triageSummaries)),
-	})
-
-	// 转换为 AI 服务输入格式
-	aiSummaries := make([]ai.FileSummaryInput, len(triageSummaries))
-	for i, s := range triageSummaries {
-		aiSummaries[i] = ai.FileSummaryInput{
-			Path:        s.Path,
-			IssuesFound: s.IssuesFound,
-			TopRules:    s.TopRules,
-			Errors:      s.Errors,
-			Warnings:    s.Warnings,
-			Info:        s.Info,
+		if len(fileList.Files) < maxDeepFiles {
+			maxDeepFiles = len(fileList.Files)
 		}
-	}
+		const minConfidence = 0.5 // AI 置信度门槛：低于此值的疑似问题不进入结果
 
-	var triageFiles []ai.TriageFileResult
-	triageOK := false
-	for _, p := range providers {
-		if p.svc.CircuitOpen() {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		files, err := p.svc.BatchTriage(ctx, aiSummaries, maxDeepFiles)
-		cancel()
-		if err == nil {
-			triageFiles = files
+		var triageFiles []ai.TriageFileResult
+		triageOK := false
+
+		// 如果文件数本来就不多，直接全部分析，跳过分诊 AI 调用，提速
+		if len(fileList.Files) <= maxDeepFiles {
+			triageFiles = make([]ai.TriageFileResult, 0, len(fileList.Files))
+			for i, f := range fileList.Files {
+				triageFiles = append(triageFiles, ai.TriageFileResult{
+					Path: f, Priority: i + 1, Reason: "文件数较少，直接全部分析",
+				})
+			}
 			triageOK = true
-			log.Printf("[AI TRIAGE] Success: %d files selected", len(files))
-			break
-		}
-		log.Printf("[AI TRIAGE] Failed on provider %s: %v", p.name, err)
-	}
-	if !triageOK {
-		log.Printf("[AI TRIAGE] All providers failed, fallback to smart scoring top %d", maxDeepFiles)
-		fallback := checker.TopScoredFiles(scoredFiles, maxDeepFiles)
-		triageFiles = make([]ai.TriageFileResult, len(fallback))
-		for i, fs := range fallback {
-			triageFiles[i] = ai.TriageFileResult{
-				Path: fs.Report.Path, Priority: i + 1,
-				Reason: "智能评分 fallback（AI 分诊不可用）",
+			log.Printf("[AI TRIAGE] Skip triage: %d files <= maxDeepFiles %d, analyze all", len(fileList.Files), maxDeepFiles)
+		} else {
+			r.progressBus.Publish(checker.ProgressEvent{
+				Type: "ai-start", Phase: "triage",
+				Current: 0, Total: 1,
+				Message: fmt.Sprintf("AI 智能分诊：%d 条规则 × %d 个文件，正在匹配...", len(applicableRules), len(fileList.Files)),
+			})
+
+			for _, p := range providers {
+				if p.svc.CircuitOpen() {
+					continue
+				}
+				// 分诊不限制超时，AI 需要足够时间判断规则与文件的匹配关系
+				ctx := context.Background()
+				files, err := p.svc.TriageWithRules(ctx, fileList.Files, applicableRules, maxDeepFiles)
+				if err == nil {
+					triageFiles = files
+					triageOK = true
+					log.Printf("[AI TRIAGE] Success: %d files selected from %d candidates", len(files), len(fileList.Files))
+					break
+				}
+				log.Printf("[AI TRIAGE] Failed on provider %s: %v", p.name, err)
 			}
 		}
-	}
 
-	// 构建 triage 后的文件列表
-	triagePathSet := make(map[string]bool, len(triageFiles))
-	for _, tf := range triageFiles {
-		triagePathSet[tf.Path] = true
-	}
-	filesToReview := make([]models.FileReport, 0, len(triageFiles))
-	for _, fr := range fileReports {
-		if triagePathSet[fr.Path] {
-			filesToReview = append(filesToReview, fr)
+		if !triageOK {
+			// Fallback: 按文件大小选 top N 个（优先 .tsx/.vue/.js 等源码文件）
+			log.Printf("[AI TRIAGE] All providers failed, selecting top %d files by path priority", maxDeepFiles)
+			priorityExts := map[string]int{
+				".tsx": 1, ".jsx": 2, ".vue": 3, ".ts": 4, ".js": 5,
+				".css": 6, ".scss": 7, ".html": 8, ".py": 9, ".go": 10,
+			}
+			type fileRank struct {
+				path     string
+				priority int
+			}
+			ranked := make([]fileRank, 0, len(fileList.Files))
+			for _, f := range fileList.Files {
+				ext := strings.ToLower(filepath.Ext(f))
+				p := priorityExts[ext]
+				if p == 0 {
+					p = 100
+				}
+				ranked = append(ranked, fileRank{f, p})
+			}
+			sort.Slice(ranked, func(i, j int) bool { return ranked[i].priority < ranked[j].priority })
+			for i := 0; i < maxDeepFiles && i < len(ranked); i++ {
+				triageFiles = append(triageFiles, ai.TriageFileResult{
+					Path: ranked[i].path, Priority: i + 1,
+					Reason: "fallback：源码文件优先级",
+				})
+			}
 		}
-	}
-	if len(filesToReview) == 0 {
-		for _, fs := range checker.TopScoredFiles(scoredFiles, maxDeepFiles) {
-			filesToReview = append(filesToReview, fs.Report)
-		}
-	}
-	log.Printf("[AI SCAN] Triage: %d files for deep analysis (%d candidates, ai_ok=%v)",
-		len(filesToReview), len(triageSummaries), triageOK)
 
-		// 阶段 3: AI 聚焦深析 — 只发送命中规则 + 代码片段（非整个文件）
+		// 构建待审查文件列表
+		triagePathSet := make(map[string]bool, len(triageFiles))
+		for _, tf := range triageFiles {
+			triagePathSet[tf.Path] = true
+		}
+		filesToReview := make([]models.FileReport, 0, len(triageFiles))
+		for _, fr := range fileReports {
+			if triagePathSet[fr.Path] {
+				filesToReview = append(filesToReview, fr)
+			}
+		}
+		log.Printf("[AI SCAN] Triage: %d files for AI deep analysis (from %d candidates)",
+			len(filesToReview), len(fileList.Files))
+
+		// ============================================================
+		// 阶段 2: AI 聚焦深析
+		// 对每个选中文件：发送完整文件 + 全部规则给 AI，让 AI 在
+		// 全局上下文中智能判断每条规则是否被违反。
+		// 不使用超时限制，只通过并发和进度反馈控制扫查节奏。
+		// ============================================================
 		type reviewResult struct {
 			path       string
 			violations []ai.AIViolation
@@ -964,7 +1005,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 			aiTime     time.Duration
 		}
 		results := make(chan reviewResult, len(filesToReview))
-		maxWorkers := 4
+		maxWorkers := 6
 		if len(filesToReview) < maxWorkers {
 			maxWorkers = len(filesToReview)
 		}
@@ -977,19 +1018,13 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		r.progressBus.Publish(checker.ProgressEvent{
 			Type: "ai-start", Phase: "ai",
 			Current: 0, Total: len(filesToReview),
-			Message: fmt.Sprintf("AI 聚焦深析 %d 个文件（%d 并发）", len(filesToReview), maxWorkers),
+			Message: fmt.Sprintf("AI 深度分析 %d 个文件（%d 并发，不限超时）", len(filesToReview), maxWorkers),
 		})
 
 		atomicDone := int32(0)
 		atomicStarted := int32(0)
 		aiFailedCount := int32(0)
 		const maxConsecutiveAIFailures = 3
-
-		// 构建 regex 问题索引：filePath → []ScanIssue，用于提取代码片段
-		fileIssues := make(map[string][]models.ScanIssue)
-		for _, iss := range regexIssues {
-			fileIssues[iss.File] = append(fileIssues[iss.File], iss)
-		}
 
 		// per-provider 速率控制
 		type providerLimiter struct {
@@ -1008,7 +1043,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 			pl.mu.Lock()
 			defer pl.mu.Unlock()
 			elapsed := time.Since(pl.lastCall)
-			minInterval := 500 * time.Millisecond
+			minInterval := 100 * time.Millisecond
 			if elapsed < minInterval {
 				time.Sleep(minInterval - elapsed)
 			}
@@ -1059,36 +1094,27 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 					return
 				}
 
-				// ⚡ 关键优化：只提取命中行 ±15 行的代码片段，而非整个文件
 				lines := strings.Split(code, "\n")
-				contextLines := 15
-				sections := extractCodeSections(fr.Path, lines, fileIssues[fr.Path], contextLines)
-				log.Printf("[AI SCAN] File %s: %d lines total → %d focused sections for AI", fr.Path, len(lines), len(sections))
 
-				// ⚡ 关键优化：只发送该文件实际命中的规则
-				matchedRuleIDs := make(map[string]bool)
-				for _, iss := range fileIssues[fr.Path] {
-					matchedRuleIDs[iss.RuleID] = true
+				// 文件截断：单文件最大 1MB，超过则取首尾各一半
+				const maxFileBytes = 1 * 1024 * 1024
+				fullCode := code
+				if len(code) > maxFileBytes {
+					half := maxFileBytes / 2
+					fullCode = code[:half] + "\n\n... (中间内容已截断) ...\n\n" + code[len(code)-half:]
+					log.Printf("[AI SCAN] File %s: truncated %d→%d bytes for AI", fr.Path, len(code), len(fullCode))
 				}
-				matchedRules := make([]models.CheckRule, 0)
-				for _, rule := range applicableRules {
-					if matchedRuleIDs[rule.ID] {
-						matchedRules = append(matchedRules, rule)
-					}
-				}
-				// 也包含无 Pattern 的自定义规则（需要 AI 语义分析）
-				for _, rule := range applicableRules {
-					if rule.Pattern == "" && !matchedRuleIDs[rule.ID] {
-						matchedRules = append(matchedRules, rule)
-					}
-				}
-				log.Printf("[AI SCAN] File %s: %d matched rules (from %d total)", fr.Path, len(matchedRules), len(applicableRules))
+				sections := []ai.CodeSection{{
+					StartLine: 1,
+					EndLine:   len(lines),
+					Code:      fullCode,
+				}}
 
 				started := atomic.AddInt32(&atomicStarted, 1)
 				r.progressBus.Publish(checker.ProgressEvent{
 					Type: "ai-file-start", Phase: "ai",
 					File: fr.Path, Current: int(started), Total: len(filesToReview),
-					Message: fmt.Sprintf("深析中 (%d/%d): %s", started, len(filesToReview), fr.Path),
+					Message: fmt.Sprintf("AI 分析中 (%d/%d): %s", started, len(filesToReview), fr.Path),
 				})
 
 				start := time.Now()
@@ -1101,9 +1127,9 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 						continue
 					}
 					throttleProvider(pi)
-					ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-					vs, err := p.svc.AnalyzeSections(ctx, "", fr.Path, lang, sections, matchedRules)
-					cancel()
+					// 不设超时：AI 需要足够时间逐条规则检查完整文件
+					ctx := context.Background()
+					vs, err := p.svc.AnalyzeSections(ctx, "", fr.Path, lang, sections, applicableRules)
 					if err == nil {
 						violations = vs
 						lastErr = nil
@@ -1128,17 +1154,17 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 					})
 				} else {
 					atomic.StoreInt32(&aiFailedCount, 0)
-					validCount := 0
-					for _, v := range violations {
-						if v.Confidence >= 0.6 {
-							validCount++
-						}
+				validCount := 0
+				for _, v := range violations {
+					if v.Confidence >= minConfidence {
+						validCount++
 					}
+				}
 					r.progressBus.Publish(checker.ProgressEvent{
 						Type: "ai-file-done", Phase: "ai",
 						File: fr.Path, Current: int(completed), Total: len(filesToReview),
 						IssuesFound: validCount,
-						Message: fmt.Sprintf("✓ %s (%d/%d) — %d 个问题", fr.Path, completed, len(filesToReview), validCount),
+						Message: fmt.Sprintf("✓ %s (%d/%d) — 发现 %d 个问题", fr.Path, completed, len(filesToReview), validCount),
 					})
 				}
 				results <- reviewResult{
@@ -1147,7 +1173,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 			}(fr)
 		}
 
-		// 收集结果（重置为 0，后续累加）
+		// 收集结果
 		aiFilesDone = 0
 		aiFilesFailed = 0
 		defer close(results)
@@ -1162,14 +1188,25 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 			log.Printf("[AI SCAN] Deep analysis DONE for %s: %d violations (%s)", rr.path, len(rr.violations), rr.aiTime)
 			for _, v := range rr.violations {
 				issueOffset++
-				if v.Confidence < 0.6 {
+				if v.Confidence < minConfidence {
 					continue
+				}
+				rule := ruleMap[v.RuleID]
+				severity := normalizeAISeverity(v.Severity, rule)
+				ruleName := v.RuleName
+				if ruleName == "" {
+					ruleName = rule.Name
+				}
+				category := rule.Category
+				if category == "" {
+					category = models.CategoryQuality
 				}
 				allIssues = append(allIssues, models.ScanIssue{
 					ID:         fmt.Sprintf("AI-%d", issueOffset),
 					RuleID:     v.RuleID,
-					RuleName:   v.RuleName,
-					Severity:   models.Severity(v.Severity),
+					RuleName:   ruleName,
+					Category:   category,
+					Severity:   severity,
 					File:       rr.path,
 					Line:       v.Line,
 					Message:    v.Message,
@@ -1189,9 +1226,9 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 			aiStatus = "unavailable"
 		}
 		log.Printf("[AI SCAN] AI status: %s (done=%d, failed=%d, total=%d)", aiStatus, aiFilesDone, aiFilesFailed, len(filesToReview))
-	} // end if len(scoredFiles) > 0
+	} // end if len(fileList.Files) > 0
 
-	log.Printf("[AI SCAN] Total violations: %d (regex baseline + AI additions)", len(allIssues))
+	log.Printf("[AI SCAN] Total AI-confirmed violations: %d", len(allIssues))
 	r.progressBus.Publish(checker.ProgressEvent{Type: "done", Phase: "ai", Message: fmt.Sprintf("AI 智能扫描完成，发现 %d 个问题", len(allIssues))})
 
 	// Build summary
@@ -1231,6 +1268,25 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 	r.progressBus.Publish(checker.ProgressEvent{Type: "complete", Message: "扫描完成", Current: 1, Total: 1})
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// normalizeAISeverity 把 AI 返回的 severity 字符串标准化为模型枚举。
+// 如果 AI 返回空/非法/单字母（如 "w"），优先回退到规则本身定义的严重度。
+func normalizeAISeverity(raw string, rule models.CheckRule) models.Severity {
+	switch strings.ToLower(raw) {
+	case "error", "err", "e", "严重":
+		return models.SeverityError
+	case "warning", "warn", "w", "警告":
+		return models.SeverityWarning
+	case "info", "i", "提示", "information":
+		return models.SeverityInfo
+	case "hint", "suggestion", "h", "建议":
+		return models.SeverityHint
+	}
+	if rule.Severity != "" {
+		return rule.Severity
+	}
+	return models.SeverityWarning
 }
 
 func (r *Router) handleDetectProject(w http.ResponseWriter, req *http.Request) {
@@ -2198,6 +2254,7 @@ func detectAnthropicEndpoint(endpoint string) string {
 	}
 	return ""
 }
+
 
 // POST /api/scan/ai — 别名，统一走 handleScan (AI 智能扫描)
 func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) {

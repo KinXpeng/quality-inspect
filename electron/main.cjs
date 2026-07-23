@@ -79,6 +79,13 @@ function startBackend() {
 
 	console.log(`[QCheck] Starting backend: ${backendPath} ${args.join(' ')}`)
 
+	if (!fs.existsSync(backendPath)) {
+		const msg = `后端可执行文件不存在：\n${backendPath}\n\n请先运行：npm run build:backend`
+		console.error('[QCheck]', msg)
+		dialog.showErrorBox('后端启动失败', msg)
+		return
+	}
+
 	try {
 		backendProcess = spawn(backendPath, args, {
 			stdio: ['pipe', 'pipe', 'pipe'],
@@ -106,18 +113,32 @@ function startBackend() {
 		})
 
 		backendProcess.stderr.on('data', data => {
-			console.error('[Backend]', data.toString().trim())
+			const text = data.toString().trim()
+			console.error('[Backend]', text)
+			// 启动阶段如果 stderr 出现关键错误，弹窗提示便于定位
+			if (text && mainWindow && !mainWindow.isDestroyed()) {
+				mainWindow.webContents.send('backend-error', text)
+			}
 		})
 
 		backendProcess.on('error', err => {
-			console.error('[QCheck] Failed to start backend:', err.message)
+			const msg = `无法启动后端：${err.message}\n路径：${backendPath}`
+			console.error('[QCheck]', msg)
+			dialog.showErrorBox('后端启动失败', msg)
 		})
 
 		backendProcess.on('close', code => {
 			console.log('[QCheck] Backend exited with code:', code)
+			if (code !== 0 && code !== null) {
+				dialog.showErrorBox(
+					'后端异常退出',
+					`后端进程退出码：${code}\n请查看终端日志（[Backend]）定位原因。`
+				)
+			}
 		})
 	} catch (e) {
 		console.error('[QCheck] Backend start error:', e.message)
+		dialog.showErrorBox('后端启动失败', e.message)
 	}
 }
 

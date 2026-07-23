@@ -11,6 +11,7 @@ declare global {
       // 后端端口查询（端口可能因 9527 被占用而被自动切换）
       getBackendPort: () => Promise<number>
       onBackendPortChanged: (callback: (port: number) => void) => () => void
+      onBackendError: (callback: (message: string) => void) => () => void
       // 窗口控制（frame: false 自定义标题栏模式）
       minimizeWindow: () => void
       maximizeWindow: () => void

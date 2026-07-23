@@ -82,7 +82,7 @@ func NewService(config models.AIConfig) *Service {
 					KeepAlive: 30 * time.Second,
 				}).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
-				ResponseHeaderTimeout: 60 * time.Second, // AI may take time to start streaming for large prompts
+				ResponseHeaderTimeout: 180 * time.Second, // AI may take time to start streaming for large prompts
 				IdleConnTimeout:       90 * time.Second,
 			},
 		},
@@ -598,7 +598,7 @@ func (s *Service) OptimizeRules(mdContent string, docName string) (*OptimizeResu
 // 并行处理能避免单次调用的输出空间限制，让中等文档也能完整提取所有规则。
 func (s *Service) OptimizeRulesWithTimeout(mdContent string, docName string, timeout time.Duration) (*OptimizeResult, error) {
 	if timeout <= 0 {
-		timeout = 180 * time.Second
+		timeout = 300 * time.Second
 	}
 
 	// v4: 30KB 以上的文档按章节分块并行处理。
@@ -1092,8 +1092,8 @@ func (s *Service) optimizeRulesChunked(mdContent string, docName string, timeout
 	if chunkTimeout < 60*time.Second {
 		chunkTimeout = 60 * time.Second
 	}
-	if chunkTimeout > 120*time.Second {
-		chunkTimeout = 120 * time.Second
+	if chunkTimeout > 180*time.Second {
+		chunkTimeout = 180 * time.Second
 	}
 
 	log.Printf("[AI OPTIMIZE] chunked start: doc=%s total_sections=%d (showing %d) chunk_timeout=%v total_timeout=%v",
@@ -1453,10 +1453,56 @@ func (s *Service) BatchTriage(ctx context.Context, summaries []FileSummaryInput,
 	return resp.Files, nil
 }
 
-// AnalyzeSections sends focused code regions + only matched rules to AI.
-// This is much cheaper than sending the entire file + all rules.
-// sections: code regions around regex-matched lines (±context lines)
-// matchedRules: only rules that actually matched in regex for this file
+// TriageWithRules sends ALL file paths + ALL rule definitions to AI in ONE call
+// and returns which files are worth deep analysis. This replaces the old regex-based
+// triage — AI understands rule semantics and can match rules to files intelligently.
+func (s *Service) TriageWithRules(
+	ctx context.Context,
+	filePaths []string,
+	rules []models.CheckRule,
+	maxFiles int,
+) ([]TriageFileResult, error) {
+	if len(filePaths) == 0 || len(rules) == 0 {
+		return nil, nil
+	}
+
+	prompt := buildTriageWithRulesPrompt(filePaths, rules, maxFiles)
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{
+				Role:    "system",
+				Content: "你是代码质量审查调度专家。根据规则描述智能判断哪些文件需要深度分析。只输出 JSON，不要 markdown 包裹。",
+			},
+			{Role: "user", Content: prompt},
+		},
+		MaxTokens: 0,
+	}
+
+	raw, err := s.callAPIWithContext(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp triageResponse
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		cleaned := extractJSONFromMarkdown(raw)
+		if err2 := json.Unmarshal([]byte(cleaned), &resp); err2 != nil {
+			log.Printf("[AI TRIAGE] parse failed, raw(len=%d): %s", len(raw), truncate(raw, 300))
+			return nil, fmt.Errorf("parse triage response: %w", err)
+		}
+	}
+
+	sort.Slice(resp.Files, func(i, j int) bool {
+		return resp.Files[i].Priority < resp.Files[j].Priority
+	})
+
+	log.Printf("[AI TRIAGE] AI recommended %d files for deep analysis (from %d candidates, %d rules)",
+		len(resp.Files), len(filePaths), len(rules))
+	return resp.Files, nil
+}
+
+// AnalyzeSections sends code + rules to AI for focused violation analysis.
 func (s *Service) AnalyzeSections(
 	ctx context.Context,
 	systemPrompt string,
@@ -2249,30 +2295,67 @@ func buildAnalysisPrompt(filePath string, language string, code string, rules []
 	return buf.String()
 }
 
-// ---- triage & section prompt builders ----
-
 // buildTriagePrompt creates a compact prompt for AI batch triage.
-// It sends file summaries and asks AI to pick the top candidates for deep analysis.
+// Deprecated: use buildTriageWithRulesPrompt for the new regex-free architecture.
 func buildTriagePrompt(summaries []FileSummaryInput, maxFiles int) string {
 	var buf strings.Builder
-	buf.WriteString("你是代码质量分诊专家。以下是 regex 扫描发现的候选文件摘要。\n")
-	buf.WriteString("请选出最可能有**真实代码质量问题**（非 regex 误报）的文件，按优先级排序。\n")
-	buf.WriteString(fmt.Sprintf("最多返回 %d 个文件。如果候选文件不足 %d 个，返回全部有效文件。\n\n", maxFiles, maxFiles))
-	buf.WriteString("## 判断标准\n")
-	buf.WriteString("- error 级别问题权重最高（可能是 bug 或安全漏洞）\n")
-	buf.WriteString("- 多个不同规则同时命中 → 更可能是真问题\n")
-	buf.WriteString("- 命名规范类规则容易误报，谨慎评估\n\n")
-	buf.WriteString("## 候选文件\n\n")
-
+	buf.WriteString("你是代码质量分诊专家。以下文件需要筛选。\n")
+	buf.WriteString(fmt.Sprintf("最多返回 %d 个文件。\n\n", maxFiles))
 	for i, s := range summaries {
-		buf.WriteString(fmt.Sprintf("%d. **%s** — %d 个问题 (error:%d, warning:%d, info:%d), 命中规则: %s\n",
-			i+1, s.Path, s.IssuesFound, s.Errors, s.Warnings, s.Info,
-			strings.Join(s.TopRules, ", ")))
+		buf.WriteString(fmt.Sprintf("%d. **%s** — 问题:%d, 规则:%s\n",
+			i+1, s.Path, s.IssuesFound, strings.Join(s.TopRules, ", ")))
+	}
+	buf.WriteString("\n只输出 JSON：\n")
+	buf.WriteString(`{"files":[{"path":"...","priority":1,"reason":"..."},...]}`)
+	return buf.String()
+}
+
+// ---- triage & section prompt builders ----
+
+// buildTriageWithRulesPrompt creates a prompt that sends ALL file paths + ALL rule
+// definitions to AI, asking it to smartly match which files need analysis against
+// which rules. No regex pre-filtering — AI understands rule semantics.
+func buildTriageWithRulesPrompt(filePaths []string, rules []models.CheckRule, maxFiles int) string {
+	var buf strings.Builder
+	buf.WriteString("你是代码质量审查调度专家。请根据规则描述，判断项目文件中哪些文件最需要深度分析。\n\n")
+
+	buf.WriteString("## 审查规则（共 " + fmt.Sprintf("%d", len(rules)) + " 条）\n\n")
+	for _, rule := range rules {
+		buf.WriteString(fmt.Sprintf("### [%s] %s（严重度: %s）\n", rule.ID, rule.Name, rule.Severity))
+		if rule.Description != "" {
+			buf.WriteString(fmt.Sprintf("- 规则说明: %s\n", rule.Description))
+		}
+		if rule.BadExample != "" {
+			buf.WriteString(fmt.Sprintf("- 违规示例: %s\n", rule.BadExample))
+		}
+		if rule.Suggestion != "" {
+			buf.WriteString(fmt.Sprintf("- 修复建议: %s\n", rule.Suggestion))
+		}
+		buf.WriteString("\n")
 	}
 
-	buf.WriteString("\n## 输出格式\n")
+	buf.WriteString("## 项目文件列表（共 " + fmt.Sprintf("%d", len(filePaths)) + " 个）\n\n")
+	displayPaths := filePaths
+	if len(displayPaths) > 200 {
+		displayPaths = displayPaths[:200]
+	}
+	for i, p := range displayPaths {
+		buf.WriteString(fmt.Sprintf("%d. %s\n", i+1, p))
+	}
+	if len(filePaths) > 200 {
+		buf.WriteString(fmt.Sprintf("\n... (还有 %d 个文件未列出)", len(filePaths)-200))
+	}
+
+	buf.WriteString(fmt.Sprintf("\n\n## 任务\n"))
+	buf.WriteString("根据每条规则的描述和文件路径（通过文件名、目录结构判断文件类型和内容），")
+	buf.WriteString(fmt.Sprintf("选出最可能有违规问题的 %d 个文件，按优先级排序。\n", maxFiles))
+	buf.WriteString("- 优先选核心业务代码（src/components、pages、services、utils 等）\n")
+	buf.WriteString("- 忽略配置文件（*.config.js、.eslintrc 等）和 node_modules\n")
+	buf.WriteString("- 忽略测试文件（*.test.*、*.spec.*、__tests__/）\n\n")
+
+	buf.WriteString("## 输出格式\n")
 	buf.WriteString("只输出 JSON，不要 markdown 包裹：\n")
-	buf.WriteString(`{"files":[{"path":"src/foo.ts","priority":1,"reason":"3个error级别安全问题"},...]}`)
+	buf.WriteString(`{"files":[{"path":"src/components/User.tsx","priority":1,"reason":"组件文件，可能违反React Hook规则和命名规范"},{"path":"src/api/index.ts","priority":2,"reason":"API层，可能违反安全规则"},...]}`)
 	buf.WriteString("\n")
 	return buf.String()
 }
@@ -2286,7 +2369,7 @@ func buildFocusedSystemPrompt(matchedRules []models.CheckRule) string {
 	buf.WriteString("## 适用规则\n\n")
 
 	for _, rule := range matchedRules {
-		buf.WriteString(fmt.Sprintf("### [%s] %s\n", rule.ID, rule.Name))
+		buf.WriteString(fmt.Sprintf("### [%s] %s（严重度: %s）\n", rule.ID, rule.Name, rule.Severity))
 		if rule.Description != "" {
 			buf.WriteString(fmt.Sprintf("- 检查: %s\n", rule.Description))
 		}
@@ -2303,9 +2386,9 @@ func buildFocusedSystemPrompt(matchedRules []models.CheckRule) string {
 	}
 
 	buf.WriteString("## 输出格式\n")
-	buf.WriteString(`{"violations":[{"ruleId":"X","line":N,"severity":"w","message":"具体说明","suggestion":"具体改法","confidence":0.9,"code":"原文"}]}`)
+	buf.WriteString(`{"violations":[{"ruleId":"X","line":N,"severity":"warning","message":"具体说明","suggestion":"具体改法","confidence":0.9,"code":"原文"}]}`)
 	buf.WriteString("\n\n")
-	buf.WriteString("注意: confidence<0.6 不报告，message 必须包含具体行号和违规代码片段。\n")
+	buf.WriteString("注意: confidence<0.5 不报告；severity 必须使用规则列表中的严重度（error/warning/info/hint）；message 必须包含具体行号和违规代码片段。\n")
 	return buf.String()
 }
 
@@ -2317,7 +2400,7 @@ func buildSectionsPrompt(filePath string, language string, sections []CodeSectio
 	if language != "" {
 		buf.WriteString(fmt.Sprintf("语言: %s\n", language))
 	}
-	buf.WriteString(fmt.Sprintf("\n以下代码区域被 regex 预扫命中，请逐段审查：\n\n"))
+	buf.WriteString(fmt.Sprintf("\n以下是完整文件内容，请逐行审查：\n\n"))
 
 	for i, sec := range sections {
 		buf.WriteString(fmt.Sprintf("--- 区域 %d (行 %d-%d) ---\n", i+1, sec.StartLine, sec.EndLine))

@@ -27,6 +27,9 @@ const SEVERITY_CONFIG: Record<
   hint: { icon: HelpCircle, color: 'text-surface-500', bg: 'bg-surface-50', label: 'Hint' },
 }
 
+const getSeverityConfig = (sev: Severity | string | undefined) =>
+  SEVERITY_CONFIG[(sev as Severity) || 'warning'] ?? SEVERITY_CONFIG.warning
+
 type ViewMode = 'grouped' | 'list'
 
 /** 按 ruleId 归类的问题组 */
@@ -216,7 +219,7 @@ export default function ResultsPage() {
           </div>
         </div>
         {severityCounts.map(({ severity, count }) => {
-          const config = SEVERITY_CONFIG[severity]
+          const config = getSeverityConfig(severity)
           return (
             <div key={severity} className="card p-4 flex items-center gap-3">
               <div className={clsx('w-10 h-10 rounded-lg flex items-center justify-center', config.bg, 'dark:bg-opacity-30')}>
@@ -436,7 +439,7 @@ function CodePreviewModal({
   severity: Severity
   onClose: () => void
 }) {
-  const config = SEVERITY_CONFIG[severity]
+  const config = getSeverityConfig(severity)
   const fileName = file.split('/').pop() || file
 
   return (
@@ -542,7 +545,8 @@ function GroupedIssueRow({
   onShowCode: (file: string, line: number, ruleName: string, message: string, suggestion: string, severity: Severity) => void
   onCopy: (text: string) => void
 }) {
-  const config = SEVERITY_CONFIG[group.severity]
+  const severity = (group.severity || 'warning') as Severity
+  const config = getSeverityConfig(severity)
   const [expanded, setExpanded] = useState(false) // 默认折叠
 
   // 按文件去重并计算每个文件的命中行
@@ -577,7 +581,7 @@ function GroupedIssueRow({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm font-semibold text-surface-900 dark:text-surface-100">{group.ruleName}</span>
-            <span className={clsx('badge', `badge-${group.severity === 'error' ? 'error' : group.severity === 'warning' ? 'warning' : group.severity === 'info' ? 'info' : 'hint'}`)}>
+            <span className={clsx('badge', `badge-${severity === 'error' ? 'error' : severity === 'warning' ? 'warning' : severity === 'info' ? 'info' : 'hint'}`)}>
               {config.label}
             </span>
             <span className="badge badge-brand">
@@ -588,7 +592,7 @@ function GroupedIssueRow({
           <div className="text-xs text-surface-400 mt-1.5 flex items-center gap-2 dark:text-surface-500">
             <span>规则 ID: {group.ruleId}</span>
             <span>·</span>
-            <span>类别: {RULE_CATEGORY_LABELS[group.category]}</span>
+            <span>类别: {RULE_CATEGORY_LABELS[group.category] ?? group.category ?? '未知'}</span>
           </div>
         </div>
         <div className="flex-shrink-0 mt-1">
@@ -612,7 +616,7 @@ function GroupedIssueRow({
                 dir={dir}
                 lines={entry.lines}
                 count={entry.count}
-                severity={group.severity}
+                severity={severity}
                 message={group.message}
                 ruleName={group.ruleName}
                 ruleId={group.ruleId}
@@ -651,7 +655,7 @@ function FileOccurrenceRow({
   onCopy: (text: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
-  const config = SEVERITY_CONFIG[severity]
+  const config = getSeverityConfig(severity)
   const lineSummary = summarizeLines(lines)
 
   const copyAllLines = () => {
@@ -760,7 +764,7 @@ function FlatIssueRow({
   issue: ScanIssue
   onClick: () => void
 }) {
-  const config = SEVERITY_CONFIG[issue.severity]
+  const config = getSeverityConfig(issue.severity)
   const fileName = issue.file.split('/').pop() || issue.file
 
   return (
