@@ -158,13 +158,18 @@ export async function getAllScanRecords(): Promise<ScanHistory[]> {
 // ---- 报告导出 ----
 
 export async function exportReport(scanId: string, format: string): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetch(`${BASE_URL}/report/export?scanId=${encodeURIComponent(scanId)}&format=${format}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  })
+  const url = `${BASE_URL()}/report/export?scanId=${encodeURIComponent(scanId)}&format=${encodeURIComponent(format)}`
+  const res = await fetch(url, { method: 'POST' })
   if (!res.ok) {
-    const text = await res.text()
-    throw new Error(`导出失败: ${text}`)
+    let msg = `导出失败 (${res.status})`
+    try {
+      const json = await res.clone().json()
+      if (json?.error) msg = json.error
+    } catch {
+      const text = await res.text().catch(() => '')
+      if (text) msg = text
+    }
+    throw new Error(msg)
   }
   const blob = await res.blob()
   // 从 Content-Disposition header 获取文件名

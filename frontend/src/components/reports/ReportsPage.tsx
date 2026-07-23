@@ -18,7 +18,7 @@ const GRADE_COLORS: Record<QualityGrade, string> = {
   D: 'text-red-600 bg-red-50 border-red-200 dark:bg-red-900/30 dark:text-red-400 dark:border-red-800',
 }
 
-type ExportFormat = 'html' | 'pdf' | 'json' | 'sarif' | 'markdown'
+type ExportFormat = 'html' | 'json' | 'sarif' | 'markdown'
 
 interface FormatCard {
   format: ExportFormat
@@ -31,7 +31,6 @@ interface FormatCard {
 
 const FORMAT_CARDS: FormatCard[] = [
   { format: 'html', label: 'HTML', icon: Globe, desc: '可视化报告，含图表', color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/30' },
-  { format: 'pdf', label: 'PDF', icon: FileText, desc: '正式交付格式', color: 'text-red-600 dark:text-red-400', bg: 'bg-red-50 dark:bg-red-900/30' },
   { format: 'json', label: 'JSON', icon: Code, desc: '结构化数据', color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-50 dark:bg-amber-900/30' },
   { format: 'sarif', label: 'SARIF', icon: Shield, desc: 'GitHub/GitLab 标准', color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/30' },
   { format: 'markdown', label: 'Markdown', icon: FileCode, desc: 'PR/MR 评论嵌入', color: 'text-green-600 dark:text-green-400', bg: 'bg-green-50 dark:bg-green-900/30' },
