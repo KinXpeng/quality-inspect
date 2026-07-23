@@ -49,7 +49,11 @@ interface AppState {
 
   // 历史
   history: ScanHistory[]
+  allScanRecords: ScanHistory[]
   loadHistory: (projectPath: string) => Promise<void>
+  loadAllScanRecords: () => Promise<void>
+  deleteScanRecord: (scanId: string) => Promise<void>
+  loadScanRecord: (scanId: string) => Promise<void>
 
   // UI
   sidebarOpen: boolean
@@ -94,7 +98,15 @@ function readStoredTheme(): 'light' | 'dark' | 'system' {
 
 export const useStore = create<AppState>((set, get) => ({
   project: null,
-  setProject: (project) => set({ project }),
+  setProject: (project) => {
+    const prev = get().project
+    // 切换项目时清理上一个项目的扫描结果
+    if (project && (!prev || prev.path !== project.path)) {
+      set({ project, scanResult: null, qualityReport: null, improvements: [], selectedIssue: null })
+      return
+    }
+    set({ project })
+  },
 
   builtinRules: [],
   customRules: [],
@@ -240,11 +252,48 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   history: [],
+  allScanRecords: [],
   loadHistory: async (projectPath) => {
     try {
       const history = await api.getScanHistory(projectPath)
       set({ history })
     } catch { /* ignore */ }
+  },
+  loadAllScanRecords: async () => {
+    try {
+      const records = await api.getAllScanRecords()
+      set({ allScanRecords: records })
+    } catch { /* ignore */ }
+  },
+  deleteScanRecord: async (scanId) => {
+    try {
+      await api.deleteScanRecord(scanId)
+      const projectPath = get().project?.path || '/'
+      // 重新加载历史列表
+      const history = await api.getScanHistory(projectPath)
+      set({ history })
+      // 同时刷新全量记录列表
+      try {
+        const allRecords = await api.getAllScanRecords()
+        set({ allScanRecords: allRecords })
+      } catch { /* ignore */ }
+      // 如果删除的是当前正在查看的结果，清理
+      if (get().scanResult?.id === scanId) {
+        set({ scanResult: null, qualityReport: null, improvements: [] })
+      }
+    } catch (err) {
+      console.error('[QCheck] Failed to delete scan record:', err)
+    }
+  },
+  loadScanRecord: async (scanId) => {
+    try {
+      const result = await api.getScanRecord(scanId)
+      set({ scanResult: result })
+      // 同时加载质量报告
+      await get().loadQualityReport(scanId)
+    } catch (err) {
+      console.error('[QCheck] Failed to load scan record:', err)
+    }
   },
 
   sidebarOpen: true,

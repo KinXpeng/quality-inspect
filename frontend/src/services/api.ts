@@ -140,6 +140,21 @@ export async function getScanHistory(projectPath: string): Promise<ScanHistory[]
   return request(`/history?projectPath=${encodeURIComponent(projectPath)}`)
 }
 
+// 获取单次扫描的完整结果（从 DB 加载）
+export async function getScanRecord(scanId: string): Promise<ScanResult> {
+  return request(`/scan/record?id=${scanId}`)
+}
+
+// 删除扫描记录
+export async function deleteScanRecord(scanId: string): Promise<void> {
+  return request(`/scan/record?id=${scanId}`, { method: 'DELETE' })
+}
+
+// 获取所有项目的扫描记录（给仪表盘首页用）
+export async function getAllScanRecords(): Promise<ScanHistory[]> {
+  return request('/scan/records')
+}
+
 // ---- 报告导出 ----
 
 export async function exportReport(scanId: string, format: string): Promise<{ blob: Blob; filename: string }> {

@@ -274,15 +274,37 @@ type AIConfig struct {
 
 // ---- 历史记录 ----
 
-// ScanHistory 扫描历史
+// ScanHistory 扫描历史（轻量摘要，用于列表展示）
 type ScanHistory struct {
 	ID           string       `json:"id"`
 	ProjectPath  string       `json:"projectPath"`
+	ProjectName  string       `json:"projectName"`
 	Timestamp    string       `json:"timestamp"`
 	Duration     int64        `json:"duration"`
 	TotalIssues  int          `json:"totalIssues"`
 	OverallScore float64      `json:"overallScore"`
 	Grade        QualityGrade `json:"grade"`
+	AIStatus     string       `json:"aiStatus"`
+	AppliedRules int          `json:"appliedRules"`
+}
+
+// ScanRecord 扫描记录（完整数据，DB 持久化用）
+type ScanRecord struct {
+	ID           string     `json:"id"`
+	ProjectPath  string     `json:"projectPath"`
+	ProjectName  string     `json:"projectName"`
+	Timestamp    string     `json:"timestamp"`
+	Duration     int64      `json:"duration"`
+	TotalFiles   int        `json:"totalFiles"`
+	ScannedFiles int        `json:"scannedFiles"`
+	AppliedRules int        `json:"appliedRules"`
+	TotalIssues  int        `json:"totalIssues"`
+	OverallScore float64    `json:"overallScore"`
+	Grade        string     `json:"grade"`
+	AIStatus     string     `json:"aiStatus"`
+	AIFiles      int        `json:"aiFiles"`
+	ResultJSON   string     `json:"resultJson"`
+	CreatedAt    string     `json:"createdAt"`
 }
 
 // ---- 报告导出 ----

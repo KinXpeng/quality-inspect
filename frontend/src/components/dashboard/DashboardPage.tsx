@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { useStore } from '../../store'
 import {
   RadarChart, PolarGrid, PolarAngleAxis, Radar,
@@ -11,7 +11,7 @@ import {
   Activity, TrendingUp,
   ScanSearch, ClipboardPen, FileChartColumn,
   BookOpen, Gauge, Sparkles,
-  ChevronRight, Terminal, Cpu,
+  ChevronRight, Terminal, Cpu, Loader2, Trash2,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { useChartTheme } from '../../utils/chartTheme'
@@ -104,12 +104,33 @@ export default function DashboardPage() {
   const scanResult = useStore(s => s.scanResult)
   const qualityReport = useStore(s => s.qualityReport)
   const history = useStore(s => s.history)
+  const allScanRecords = useStore(s => s.allScanRecords)
   const loadHistory = useStore(s => s.loadHistory)
   const loadQualityReport = useStore(s => s.loadQualityReport)
+  const loadAllScanRecords = useStore(s => s.loadAllScanRecords)
+  const loadScanRecord = useStore(s => s.loadScanRecord)
+  const deleteScanRecord = useStore(s => s.deleteScanRecord)
   const chart = useChartTheme()
+  const navigate = useNavigate()
+
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  const handleViewHistory = async (scanId: string) => {
+    await loadScanRecord(scanId)
+    navigate('/results')
+  }
+
+  const handleDeleteHistory = async (e: React.MouseEvent, scanId: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDeletingId(scanId)
+    await deleteScanRecord(scanId)
+    setDeletingId(null)
+  }
 
   useEffect(() => { if (project) loadHistory(project.path) }, [project?.path])
   useEffect(() => { if (scanResult) loadQualityReport(scanResult.id) }, [scanResult?.id])
+  useEffect(() => { loadAllScanRecords() }, [])
 
   const radarData = useMemo(() => {
     if (qualityReport?.dimensions?.length) {
@@ -262,6 +283,71 @@ export default function DashboardPage() {
               ))}
             </div>
           </div>
+
+          {/* 历次扫描记录 */}
+          {allScanRecords.length > 0 && (
+            <div className="mt-10">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <Activity size={15} className="text-brand-500" />
+                  <span className="font-mono text-[10px] text-surface-400 uppercase tracking-widest dark:text-surface-500">
+                    Scan Records
+                  </span>
+                </div>
+                <Link to="/project" className="flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700 transition-colors dark:text-brand-400 dark:hover:text-brand-300">
+                  查看全部 <ChevronRight size={12} />
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {allScanRecords.slice(0, 6).map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => handleViewHistory(item.id)}
+                    className="group flex items-center justify-between p-3 rounded-lg bg-white border border-surface-200 hover:border-surface-300 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer dark:bg-surface-800 dark:border-surface-800 dark:hover:border-surface-600"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={clsx(
+                        'w-10 h-10 rounded-lg flex items-center justify-center text-xs font-bold font-mono border flex-shrink-0',
+                        GRADE_BG[item.grade],
+                      )}>
+                        {item.grade}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-surface-800 truncate dark:text-surface-200">
+                          {item.projectName || item.projectPath.split('/').pop() || item.projectPath}
+                        </div>
+                        <div className="flex items-center gap-2 mt-0.5">
+                          <span className="font-mono text-xs tabular-nums text-surface-600 dark:text-surface-400">
+                            {Number(item.overallScore).toFixed(1)} 分
+                          </span>
+                          <span className="text-surface-300 dark:text-surface-600">·</span>
+                          <span className="text-xs text-surface-400 dark:text-surface-500">
+                            {formatTime(item.timestamp)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 flex-shrink-0 ml-2">
+                      <span className="text-xs text-surface-400 dark:text-surface-500 tabular-nums">
+                        {item.totalIssues} 问题
+                      </span>
+                      <button
+                        onClick={(e) => handleDeleteHistory(e, item.id)}
+                        disabled={deletingId === item.id}
+                        className="p-1 rounded-md text-surface-300 hover:text-red-500 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-all dark:text-surface-600 dark:hover:text-red-400 dark:hover:bg-red-900/20"
+                        title="删除此记录"
+                      >
+                        {deletingId === item.id
+                          ? <Loader2 size={13} className="animate-spin" />
+                          : <Trash2 size={13} />
+                        }
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* 底部快速入口 */}
           <div className="mt-10 pt-8 border-t border-surface-200/60 dark:border-surface-800/60">

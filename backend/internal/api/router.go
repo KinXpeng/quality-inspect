@@ -124,6 +124,8 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/scan", r.handleScan)
 	r.mux.HandleFunc("/api/scan/ai", r.handleAIScan)
 	r.mux.HandleFunc("/api/scan/progress", r.handleScanProgress)
+	r.mux.HandleFunc("/api/scan/record", r.handleScanRecord)
+	r.mux.HandleFunc("/api/scan/records", r.handleAllScanRecords)
 	r.mux.HandleFunc("/api/project/detect", r.handleDetectProject)
 	r.mux.HandleFunc("/api/quality/report", r.handleQualityReport)
 	r.mux.HandleFunc("/api/quality/improvements", r.handleImprovements)
@@ -1334,9 +1336,47 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 	r.scanStore[scanID] = result
 	r.mu.Unlock()
 
+	// 持久化扫描记录到 SQLite
+	r.saveScanRecord(result)
+
 	r.progressBus.Publish(checker.ProgressEvent{Type: "complete", Message: "扫描完成", Current: 1, Total: 1})
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// saveScanRecord 将扫描结果异步写入 SQLite（非阻塞，写失败只记日志）
+func (r *Router) saveScanRecord(result *models.ScanResult) {
+	scorer := quality.NewScorer()
+	score, grade := scorer.CalculateScore(result.Issues, result.TotalFiles)
+
+	// 序列化完整结果到 JSON
+	resultBytes, err := json.Marshal(result)
+	if err != nil {
+		log.Printf("[Router] WARN: failed to marshal scan result for persistence: %v", err)
+		return
+	}
+
+	record := models.ScanRecord{
+		ID:           result.ID,
+		ProjectPath:  result.ProjectPath,
+		ProjectName:  filepath.Base(result.ProjectPath),
+		Timestamp:    result.Timestamp,
+		Duration:     result.Duration,
+		TotalFiles:   result.TotalFiles,
+		ScannedFiles: result.ScannedFiles,
+		AppliedRules: result.AppliedRules,
+		TotalIssues:  result.Summary.Total,
+		OverallScore: score,
+		Grade:        string(grade),
+		AIStatus:     result.AIStatus,
+		AIFiles:      result.AIFiles,
+		ResultJSON:   string(resultBytes),
+		CreatedAt:    result.Timestamp,
+	}
+
+	if err := r.store.SaveScanRecord(record); err != nil {
+		log.Printf("[Router] WARN: failed to persist scan record %s: %v", result.ID, err)
+	}
 }
 
 // normalizeAISeverity 把 AI 返回的 severity 字符串标准化为模型枚举。
@@ -1440,11 +1480,8 @@ func (r *Router) handleQualityReport(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	r.mu.RLock()
-	result, exists := r.scanStore[scanID]
-	r.mu.RUnlock()
-
-	if !exists {
+	result, err := r.loadScanResult(scanID)
+	if err != nil || result == nil {
 		writeError(w, http.StatusNotFound, "Scan result not found")
 		return
 	}
@@ -1468,11 +1505,8 @@ func (r *Router) handleImprovements(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	r.mu.RLock()
-	result, exists := r.scanStore[scanID]
-	r.mu.RUnlock()
-
-	if !exists {
+	result, err := r.loadScanResult(scanID)
+	if err != nil || result == nil {
 		writeError(w, http.StatusNotFound, "Scan result not found")
 		return
 	}
@@ -1481,6 +1515,36 @@ func (r *Router) handleImprovements(w http.ResponseWriter, req *http.Request) {
 	improvements := scorer.GetImprovements(result.Issues)
 
 	writeJSON(w, http.StatusOK, improvements)
+}
+
+// loadScanResult 先查内存 scanStore，再尝试从 SQLite 反序列化
+func (r *Router) loadScanResult(scanID string) (*models.ScanResult, error) {
+	// 1. 内存优先
+	r.mu.RLock()
+	result, exists := r.scanStore[scanID]
+	r.mu.RUnlock()
+	if exists {
+		return result, nil
+	}
+
+	// 2. 回退到 SQLite
+	record, err := r.store.GetScanRecord(scanID)
+	if err != nil || record == nil {
+		return nil, err
+	}
+
+	// 从 JSON 反序列化
+	var sr models.ScanResult
+	if err := json.Unmarshal([]byte(record.ResultJSON), &sr); err != nil {
+		return nil, err
+	}
+
+	// 缓存到内存（后续访问更快）
+	r.mu.Lock()
+	r.scanStore[scanID] = &sr
+	r.mu.Unlock()
+
+	return &sr, nil
 }
 
 // GET /api/history?projectPath=xxx
@@ -1496,26 +1560,47 @@ func (r *Router) handleHistory(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	// 从 SQLite 读取持久化的历史记录
+	history, err := r.store.GetScanRecords(projectPath)
+	if err != nil {
+		log.Printf("[Router] WARN: failed to load scan history from DB: %v", err)
+		writeJSON(w, http.StatusOK, []models.ScanHistory{})
+		return
+	}
+	if history == nil {
+		history = []models.ScanHistory{}
+	}
 
-	history := make([]models.ScanHistory, 0)
+	// 合并内存中但可能还没刷新到 DB 的最新记录（例如当前会话的扫描）
+	r.mu.RLock()
 	for _, result := range r.scanStore {
 		if result.ProjectPath == projectPath {
-			scorer := quality.NewScorer()
-			score, grade := scorer.CalculateScore(result.Issues, result.TotalFiles)
-
-			history = append(history, models.ScanHistory{
-				ID:           result.ID,
-				ProjectPath:  result.ProjectPath,
-				Timestamp:    result.Timestamp,
-				Duration:     result.Duration,
-				TotalIssues:  result.Summary.Total,
-				OverallScore: score,
-				Grade:        grade,
-			})
+			found := false
+			for _, h := range history {
+				if h.ID == result.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				scorer := quality.NewScorer()
+				score, grade := scorer.CalculateScore(result.Issues, result.TotalFiles)
+				history = append([]models.ScanHistory{{
+					ID:           result.ID,
+					ProjectPath:  result.ProjectPath,
+					ProjectName:  filepath.Base(result.ProjectPath),
+					Timestamp:    result.Timestamp,
+					Duration:     result.Duration,
+					TotalIssues:  result.Summary.Total,
+					OverallScore: score,
+					Grade:        grade,
+					AIStatus:     result.AIStatus,
+					AppliedRules: result.AppliedRules,
+				}}, history...)
+			}
 		}
 	}
+	r.mu.RUnlock()
 
 	writeJSON(w, http.StatusOK, history)
 }
@@ -1538,11 +1623,8 @@ func (r *Router) handleExportReport(w http.ResponseWriter, req *http.Request) {
 		format = "html"
 	}
 
-	r.mu.RLock()
-	result, exists := r.scanStore[scanID]
-	r.mu.RUnlock()
-
-	if !exists {
+	result, err := r.loadScanResult(scanID)
+	if err != nil || result == nil {
 		writeError(w, http.StatusNotFound, "Scan result not found")
 		return
 	}
@@ -2548,3 +2630,64 @@ func (r *Router) handleScanProgress(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 }
+
+// GET /api/scan/record?id=xxx  — 获取单次扫描的完整结果
+// DELETE /api/scan/record?id=xxx — 删除扫描记录
+func (r *Router) handleScanRecord(w http.ResponseWriter, req *http.Request) {
+	scanID := req.URL.Query().Get("id")
+	if scanID == "" {
+		writeError(w, http.StatusBadRequest, "id parameter is required")
+		return
+	}
+
+	switch req.Method {
+	case "GET":
+		result, err := r.loadScanResult(scanID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to load scan record: "+err.Error())
+			return
+		}
+		if result == nil {
+			writeError(w, http.StatusNotFound, "Scan record not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+
+	case "DELETE":
+		// 从内存中删除
+		r.mu.Lock()
+		delete(r.scanStore, scanID)
+		r.mu.Unlock()
+
+		// 从 SQLite 中删除
+		if err := r.store.DeleteScanRecord(scanID); err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to delete scan record: "+err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"message": "deleted", "id": scanID})
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}
+
+// GET /api/scan/records — 获取所有项目的扫描记录，最新在前
+func (r *Router) handleAllScanRecords(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "GET" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	records, err := r.store.GetAllScanRecords()
+	if err != nil {
+		log.Printf("[Router] WARN: failed to load all scan records from DB: %v", err)
+		writeJSON(w, http.StatusOK, []models.ScanHistory{})
+		return
+	}
+	if records == nil {
+		records = []models.ScanHistory{}
+	}
+
+	writeJSON(w, http.StatusOK, records)
+}
+

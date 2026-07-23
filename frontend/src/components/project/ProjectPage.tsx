@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useStore } from '../../store'
 import * as api from '../../services/api'
 import type { FsEntry, FsListResponse } from '../../services/api'
@@ -8,7 +8,7 @@ import {
   FolderOpen, Search, Zap, Code2, Wrench, Files,
   Clock, ChevronRight, AlertCircle, Loader2, History,
   X,   ArrowUp, HardDrive, Check, Folder, FileText,
-  Clipboard,
+  Clipboard, Trash2,
 } from 'lucide-react'
 import clsx from 'clsx'
 import type { ProjectInfo, QualityGrade } from '../../types'
@@ -71,6 +71,8 @@ export default function ProjectPage() {
   const setProject = useStore(s => s.setProject)
   const history = useStore(s => s.history)
   const loadHistory = useStore(s => s.loadHistory)
+  const loadScanRecord = useStore(s => s.loadScanRecord)
+  const deleteScanRecord = useStore(s => s.deleteScanRecord)
 
   const [pathInput, setPathInput] = useState('')
   const [detecting, setDetecting] = useState(false)
@@ -87,6 +89,24 @@ export default function ProjectPage() {
   const [browserLoading, setBrowserLoading] = useState(false)
   const [browserError, setBrowserError] = useState('')
   const [hasManifest, setHasManifest] = useState(false)
+  const navigate = useNavigate()
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  // 点击历史记录项 → 加载完整结果并跳转
+  const handleViewHistory = async (scanId: string) => {
+    await loadScanRecord(scanId)
+    navigate('/results')
+  }
+
+  // 删除历史记录
+  const handleDeleteHistory = async (e: React.MouseEvent, scanId: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDeletingId(scanId)
+    await deleteScanRecord(scanId)
+    setDeletingId(null)
+  }
+
   const [availableDrives, setAvailableDrives] = useState<FsEntry[]>([])
   const [commonPaths, setCommonPaths] = useState<FsEntry[]>([])
 
@@ -651,10 +671,10 @@ export default function ProjectPage() {
             ) : (
               <div className="space-y-2">
                 {history.map(item => (
-                  <Link
+                  <div
                     key={item.id}
-                    to="/results"
-                    className="flex items-center justify-between p-3 rounded-lg hover:bg-surface-50 transition-colors group dark:hover:bg-surface-800"
+                    onClick={() => handleViewHistory(item.id)}
+                    className="flex items-center justify-between p-3 rounded-lg hover:bg-surface-50 transition-colors group cursor-pointer dark:hover:bg-surface-800"
                   >
                     <div className="flex items-center gap-3">
                       <div className={clsx(
@@ -670,13 +690,24 @@ export default function ProjectPage() {
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-4">
+                    <div className="flex items-center gap-3">
                       <span className="text-xs text-surface-400 dark:text-surface-500">
                         {item.totalIssues} 个问题 · {(item.duration / 1000).toFixed(1)}s
                       </span>
+                      <button
+                        onClick={(e) => handleDeleteHistory(e, item.id)}
+                        disabled={deletingId === item.id}
+                        className="p-1.5 rounded-md text-surface-300 hover:text-red-500 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-all dark:text-surface-600 dark:hover:text-red-400 dark:hover:bg-red-900/20"
+                        title="删除此记录"
+                      >
+                        {deletingId === item.id
+                          ? <Loader2 size={14} className="animate-spin" />
+                          : <Trash2 size={14} />
+                        }
+                      </button>
                       <ChevronRight size={16} className="text-surface-300 group-hover:text-brand-500 dark:text-surface-600" />
                     </div>
-                  </Link>
+                  </div>
                 ))}
               </div>
             )}

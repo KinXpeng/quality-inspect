@@ -121,6 +121,9 @@ export interface ScanResult {
   issues: ScanIssue[]
   fileReports: FileReport[]
   summary: IssueSummary
+  aiStatus?: string  // "success" | "partial" | "unavailable"
+  aiFiles?: number   // AI 实际审查的文件数
+  aiFailed?: number  // AI 审查失败的文件数
 }
 
 export interface FileReport {
@@ -220,9 +223,12 @@ export interface ParseMdRulesResponse {
 export interface ScanHistory {
   id: string
   projectPath: string
+  projectName?: string
   timestamp: string
   duration: number
   totalIssues: number
   overallScore: number
   grade: QualityGrade
+  aiStatus?: string
+  appliedRules?: number
 }

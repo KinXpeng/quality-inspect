@@ -69,7 +69,7 @@ function TitleBar() {
   // 非 Electron 环境不显示
   if (!inElectron) return null
 
-  const btnBase = 'h-full w-12 flex items-center justify-center transition-colors'
+  const btnBase = 'h-full w-12 flex items-center justify-center transition-colors outline-none focus:outline-none focus-visible:ring-0 focus-visible:ring-offset-0'
   const btnHover = 'hover:bg-surface-200 dark:hover:bg-surface-700'
   const btnCloseHover = 'hover:bg-red-600 hover:text-white dark:hover:bg-red-600'
 

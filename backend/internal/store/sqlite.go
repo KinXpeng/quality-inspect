@@ -129,6 +129,27 @@ func (s *Store) migrate() error {
 			enabled       INTEGER NOT NULL DEFAULT 0,
 			max_deep_files INTEGER NOT NULL DEFAULT 40
 		)`,
+
+		// 扫描记录持久化（每次扫描的结果完整保存）
+		`CREATE TABLE IF NOT EXISTS scan_records (
+			id            TEXT PRIMARY KEY,
+			project_path  TEXT NOT NULL DEFAULT '',
+			project_name  TEXT NOT NULL DEFAULT '',
+			timestamp     TEXT NOT NULL DEFAULT '',
+			duration      INTEGER NOT NULL DEFAULT 0,
+			total_files   INTEGER NOT NULL DEFAULT 0,
+			scanned_files INTEGER NOT NULL DEFAULT 0,
+			applied_rules INTEGER NOT NULL DEFAULT 0,
+			total_issues  INTEGER NOT NULL DEFAULT 0,
+			overall_score REAL NOT NULL DEFAULT 0,
+			grade         TEXT NOT NULL DEFAULT '',
+			ai_status     TEXT NOT NULL DEFAULT '',
+			ai_files      INTEGER NOT NULL DEFAULT 0,
+			result_json   TEXT NOT NULL DEFAULT '{}',
+			created_at    TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_scan_records_project ON scan_records(project_path)`,
+		`CREATE INDEX IF NOT EXISTS idx_scan_records_time ON scan_records(created_at DESC)`,
 	}
 	for _, q := range migrations {
 		if _, err := s.db.Exec(q); err != nil {
@@ -638,6 +659,107 @@ func (s *Store) GetAnyValidProviderConfig() (*models.AIConfig, error) {
 	cfg.UseFullPath = useFullPath != 0
 	cfg.Enabled = enabled != 0
 	return cfg, nil
+}
+
+// ----- Scan Records (持久化扫描结果) -----
+
+// SaveScanRecord persists a scan result to SQLite.
+func (s *Store) SaveScanRecord(record models.ScanRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO scan_records
+		(id, project_path, project_name, timestamp, duration, total_files, scanned_files,
+		 applied_rules, total_issues, overall_score, grade, ai_status, ai_files, result_json, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		record.ID, record.ProjectPath, record.ProjectName, record.Timestamp, record.Duration,
+		record.TotalFiles, record.ScannedFiles, record.AppliedRules, record.TotalIssues,
+		record.OverallScore, record.Grade, record.AIStatus, record.AIFiles,
+		record.ResultJSON, record.CreatedAt)
+	return err
+}
+
+// GetScanRecords returns all scan history for a given project, newest first.
+func (s *Store) GetScanRecords(projectPath string) ([]models.ScanHistory, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT id, project_path, project_name, timestamp, duration,
+		total_issues, overall_score, grade, ai_status, applied_rules
+		FROM scan_records WHERE project_path=? ORDER BY created_at DESC`, projectPath)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var history []models.ScanHistory
+	for rows.Next() {
+		var h models.ScanHistory
+		if err := rows.Scan(&h.ID, &h.ProjectPath, &h.ProjectName, &h.Timestamp, &h.Duration,
+			&h.TotalIssues, &h.OverallScore, &h.Grade, &h.AIStatus, &h.AppliedRules); err != nil {
+			continue
+		}
+		history = append(history, h)
+	}
+	return history, nil
+}
+
+// GetScanRecord returns the full scan record by ID.
+func (s *Store) GetScanRecord(id string) (*models.ScanRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row := s.db.QueryRow(`SELECT id, project_path, project_name, timestamp, duration,
+		total_files, scanned_files, applied_rules, total_issues, overall_score, grade,
+		ai_status, ai_files, result_json, created_at
+		FROM scan_records WHERE id=?`, id)
+
+	var rec models.ScanRecord
+	err := row.Scan(&rec.ID, &rec.ProjectPath, &rec.ProjectName, &rec.Timestamp, &rec.Duration,
+		&rec.TotalFiles, &rec.ScannedFiles, &rec.AppliedRules, &rec.TotalIssues,
+		&rec.OverallScore, &rec.Grade, &rec.AIStatus, &rec.AIFiles,
+		&rec.ResultJSON, &rec.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// GetAllScanRecords returns all scan history across all projects, newest first.
+func (s *Store) GetAllScanRecords() ([]models.ScanHistory, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT id, project_path, project_name, timestamp, duration,
+		total_issues, overall_score, grade, ai_status, applied_rules
+		FROM scan_records ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var history []models.ScanHistory
+	for rows.Next() {
+		var h models.ScanHistory
+		if err := rows.Scan(&h.ID, &h.ProjectPath, &h.ProjectName, &h.Timestamp, &h.Duration,
+			&h.TotalIssues, &h.OverallScore, &h.Grade, &h.AIStatus, &h.AppliedRules); err != nil {
+			continue
+		}
+		history = append(history, h)
+	}
+	return history, nil
+}
+
+// DeleteScanRecord deletes a scan record by ID.
+func (s *Store) DeleteScanRecord(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(`DELETE FROM scan_records WHERE id=?`, id)
+	return err
 }
 
 // ----- Internal helpers -----
