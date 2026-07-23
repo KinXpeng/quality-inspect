@@ -1,13 +1,15 @@
 import { NavLink, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
+import { useEffect, useRef } from 'react'
 import { useStore } from '../../store'
 import {
   LayoutDashboard, FolderOpen, ShieldCheck,
   Search, BarChart3, FileText,
   ChevronLeft, Activity, Sun, Moon, Monitor, Settings,
-  ShieldCheck as ShieldIcon,
 } from 'lucide-react'
 import clsx from 'clsx'
+// 项目 logo —— Vite 会自动处理资源路径（dev: /src/assets/...，build: /assets/logo.[hash].png）
+import logoUrl from '../../assets/images/logo.png'
 
 const NAV_GROUPS = [
   {
@@ -41,6 +43,16 @@ export default function Layout({ children }: { children: ReactNode }) {
   const toggleSidebar = useStore(s => s.toggleSidebar)
   const location = useLocation()
 
+  // 主内容滚动容器引用 —— 用于切换路由时复位到顶部
+  const contentScrollRef = useRef<HTMLDivElement>(null)
+
+  // 路由变化时，主内容区滚动到顶部（避免上一个页面滚动位置被保留）
+  useEffect(() => {
+    if (contentScrollRef.current) {
+      contentScrollRef.current.scrollTo({ top: 0, behavior: 'auto' })
+    }
+  }, [location.pathname])
+
   const currentLabel = ALL_ITEMS.find(i => {
     if (i.to === '/') return location.pathname === '/'
     return location.pathname.startsWith(i.to)
@@ -64,9 +76,13 @@ export default function Layout({ children }: { children: ReactNode }) {
           sidebarOpen ? 'px-5' : 'justify-center'
         )}>
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-brand-500 to-brand-700 dark:from-brand-400 dark:to-brand-600 flex items-center justify-center flex-shrink-0 shadow-glow-brand">
-              <ShieldIcon size={18} className="text-white" />
-            </div>
+            {/* 使用项目自定义 logo 图片，替代之前的 ShieldCheck 图标 */}
+            <img
+              src={logoUrl}
+              alt="QI Logo"
+              className="w-8 h-8 rounded-lg object-contain flex-shrink-0"
+              draggable={false}
+            />
             {sidebarOpen && (
               <div className="flex flex-col leading-tight animate-fade-in">
                 <span className="font-extrabold text-[15px] text-surface-900 dark:text-surface-100 tracking-tight">
@@ -140,64 +156,73 @@ export default function Layout({ children }: { children: ReactNode }) {
           {sidebarOpen && <span className="whitespace-nowrap">设置</span>}
         </NavLink>
 
-        {/* 底部 */}
+        {/* 底部工具栏 —— 主题切换 + 收起/展开按钮 */}
         <div className={clsx(
           'border-t border-surface-100 dark:border-surface-800',
-          sidebarOpen ? 'p-3 space-y-3' : 'p-2 flex flex-col items-center gap-2'
+          sidebarOpen ? 'p-3' : 'p-2 flex flex-col items-center gap-1.5'
         )}>
-          {/* 三态主题切换器 */}
           {sidebarOpen ? (
-            <div className="segment w-full justify-between">
+            // 展开态：主题分段控件 + 收起按钮 同一行
+            <div className="flex items-center gap-1.5">
+              {/* 三态主题切换器 */}
+              <div className="segment flex-1 justify-between">
+                <button
+                  onClick={() => setTheme('light')}
+                  className={clsx('segment-item flex-1 flex items-center justify-center', theme === 'light' && 'segment-item-active')}
+                  title="浅色模式"
+                >
+                  <Sun size={13} />
+                </button>
+                <button
+                  onClick={() => setTheme('system')}
+                  className={clsx('segment-item flex-1 flex items-center justify-center', theme === 'system' && 'segment-item-active')}
+                  title="跟随系统"
+                >
+                  <Monitor size={13} />
+                </button>
+                <button
+                  onClick={() => setTheme('dark')}
+                  className={clsx('segment-item flex-1 flex items-center justify-center', theme === 'dark' && 'segment-item-active')}
+                  title="深色模式"
+                >
+                  <Moon size={13} />
+                </button>
+              </div>
+              {/* 收起按钮 */}
               <button
-                onClick={() => setTheme('light')}
-                className={clsx('segment-item flex-1 flex items-center justify-center gap-1', theme === 'light' && 'segment-item-active')}
-                title="浅色模式"
+                onClick={toggleSidebar}
+                className="h-8 w-8 flex items-center justify-center rounded-md text-surface-400 hover:text-surface-700 dark:hover:text-surface-200 hover:bg-surface-100 dark:hover:bg-surface-800 transition-colors"
+                title="收起菜单"
               >
-                <Sun size={13} />
-              </button>
-              <button
-                onClick={() => setTheme('system')}
-                className={clsx('segment-item flex-1 flex items-center justify-center gap-1', theme === 'system' && 'segment-item-active')}
-                title="跟随系统"
-              >
-                <Monitor size={13} />
-              </button>
-              <button
-                onClick={() => setTheme('dark')}
-                className={clsx('segment-item flex-1 flex items-center justify-center gap-1', theme === 'dark' && 'segment-item-active')}
-                title="深色模式"
-              >
-                <Moon size={13} />
+                <ChevronLeft size={16} className="transition-transform duration-300" />
               </button>
             </div>
           ) : (
-            <button
-              onClick={() => setTheme(darkMode ? 'light' : 'dark')}
-              className="p-2 rounded-lg text-surface-400 hover:text-surface-600 dark:hover:text-surface-300 hover:bg-surface-50 dark:hover:bg-surface-800 transition-colors"
-              title={darkMode ? '切换到浅色模式' : '切换到深色模式'}
-            >
-              {darkMode ? <Sun size={16} className="animate-theme-in" /> : <Moon size={16} className="animate-theme-in" />}
-            </button>
+            // 收起态：主题切换 + 展开按钮 垂直堆叠
+            <>
+              <button
+                onClick={() => setTheme(darkMode ? 'light' : 'dark')}
+                className="h-9 w-9 flex items-center justify-center rounded-lg text-surface-400 hover:text-surface-700 dark:hover:text-surface-200 hover:bg-surface-100 dark:hover:bg-surface-800 transition-colors"
+                title={darkMode ? '切换到浅色模式' : '切换到深色模式'}
+              >
+                {darkMode ? <Sun size={16} className="animate-theme-in" /> : <Moon size={16} className="animate-theme-in" />}
+              </button>
+              <button
+                onClick={toggleSidebar}
+                className="h-9 w-9 flex items-center justify-center rounded-lg text-surface-400 hover:text-surface-700 dark:hover:text-surface-200 hover:bg-surface-100 dark:hover:bg-surface-800 transition-colors"
+                title="展开菜单"
+              >
+                <ChevronLeft size={16} className="transition-transform duration-300 rotate-180" />
+              </button>
+            </>
           )}
-
-          {/* 收起按钮 */}
-          <button
-            onClick={toggleSidebar}
-            className={clsx(
-              'flex items-center gap-2 rounded-lg text-surface-400 hover:text-surface-600 dark:hover:text-surface-300 hover:bg-surface-50 dark:hover:bg-surface-800 transition-colors',
-              sidebarOpen ? 'w-full px-2 py-1.5' : 'p-2'
-            )}
-          >
-            <ChevronLeft size={16} className={clsx('transition-transform duration-300', !sidebarOpen && 'rotate-180')} />
-            {sidebarOpen && <span className="text-xs">收起菜单</span>}
-          </button>
         </div>
       </aside>
 
       {/* 主内容 */}
-      <main className="flex-1 flex flex-col overflow-hidden">
-        {/* 顶栏 */}
-        <header className="h-16 border-b border-surface-200 dark:border-surface-800 bg-white/80 dark:bg-surface-900/80 backdrop-blur-md flex items-center justify-between px-6 flex-shrink-0 z-10">
+      <main className="flex-1 flex flex-col overflow-hidden bg-surface-50 dark:bg-surface-950">
+        {/* 顶栏 —— 透明背景，融入内容区 */}
+        <header className="h-16 flex items-center justify-between px-6 flex-shrink-0 z-10">
           <div className="flex items-center gap-3">
             <div className="h-5 w-px bg-surface-200 dark:bg-surface-700" />
             <span className="text-[13px] font-semibold text-surface-700 dark:text-surface-200">
@@ -221,8 +246,8 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        {/* 内容区 */}
-        <div className="flex-1 overflow-y-auto bg-surface-50 dark:bg-surface-950 bg-grid">
+        {/* 内容区 —— 与顶部 header 共用同一背景色，融为一体 */}
+        <div ref={contentScrollRef} className="flex-1 overflow-y-auto bg-grid">
           <div className="page-enter">
             {children}
           </div>

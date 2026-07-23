@@ -15,6 +15,8 @@ import {
 import clsx from 'clsx'
 import { useChartTheme } from '../../utils/chartTheme'
 import type { QualityGrade, Severity } from '../../types'
+// 项目 logo 图片
+import logoUrl from '../../assets/images/logo.png'
 
 const GRADE_STYLE: Record<QualityGrade, string> = {
   S: 'from-accent-500 to-accent-600',
@@ -107,6 +109,13 @@ export default function DashboardPage() {
         <div className="max-w-4xl w-full relative">
           {/* 顶部：Logo + 标题 */}
           <div className="text-center mb-12">
+            {/* 项目 Logo */}
+            <img
+              src={logoUrl}
+              alt="QI Logo"
+              className="w-16 h-16 mx-auto mb-5 rounded-2xl object-contain shadow-lg shadow-brand-500/10"
+              draggable={false}
+            />
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full
               bg-brand-50 border border-brand-100/60 text-brand-700 text-xs font-medium mb-6
               dark:bg-brand-900/30 dark:text-brand-400">

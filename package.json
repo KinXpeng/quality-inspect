@@ -50,15 +50,21 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "frontend/src/assets/images/logo.png",
+        "to": "logo.png"
       }
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
-      "target": "dmg"
+      "target": "dmg",
+      "icon": "frontend/src/assets/images/logo.png"
     },
     "win": {
       "target": "nsis",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "icon": "frontend/src/assets/images/logo.png"
     },
     "nsis": {
       "oneClick": false,

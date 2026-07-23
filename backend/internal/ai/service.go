@@ -145,6 +145,8 @@ type chatMessage struct {
 type chatRequest struct {
 	Model     string        `json:"model"`
 	Messages  []chatMessage `json:"messages"`
+	// MaxTokens: 设为 0 时配合 omitempty，JSON 序列化时不发送 max_tokens 字段，
+	// 让 AI provider 使用默认最大输出长度，避免规则/分析结果被截断。
 	MaxTokens int           `json:"max_tokens,omitempty"`
 }
 
@@ -244,7 +246,7 @@ If the code follows a rule correctly, do not report it.`,
 				Content: prompt,
 			},
 		},
-		MaxTokens: 4000,
+		MaxTokens: 0,
 	}
 
 	body, err := s.callAPI(req)
@@ -271,7 +273,7 @@ func (s *Service) AnalyzeWithSystemPrompt(
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userPrompt},
 		},
-		MaxTokens: 4000,
+		MaxTokens: 0,
 	}
 	body, err := s.callAPIWithContext(ctx, req)
 	if err != nil {
@@ -302,7 +304,7 @@ func (s *Service) AnalyzeFast(
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userPrompt},
 		},
-		MaxTokens: 4000,
+		MaxTokens: 0,
 	}
 	body, err := s.callAPIWithContext(ctx, req)
 	if err != nil {
@@ -477,7 +479,7 @@ func (s *Service) GeneratePatternsForRules(rules []models.CheckRule) (map[string
 			{Role: "system", Content: "You are a code quality expert. Generate precise regex patterns for the given rules. Output ONLY valid JSON array."},
 			{Role: "user", Content: buf.String()},
 		},
-		MaxTokens: 4000,
+		MaxTokens: 0,
 	}
 
 	raw, err := s.callAPI(req)
@@ -569,8 +571,8 @@ func inferPatternFallback(text string) string {
 //   - Uses callAPIWithContext with an explicit 90s timeout (prevents indefinite hangs
 //     when AI provider is slow or unresponsive — previously relied only on http.Client.Timeout=30s
 //     which caused confusing abrupt terminations).
-//   - MaxTokens reduced 8192 → 3000. Rule extraction rarely produces more than 2-3k tokens
-//     of output; lower cap = faster responses, less chance of truncation.
+//   - MaxTokens 不限制（设为 0 + omitempty），让 AI provider 使用默认最大输出长度，
+//     避免规则提取结果被截断导致 fallback 解析只恢复少量规则。
 //   - Caller can override the default timeout (used by tests / quick re-tries).
 // OptimizeResult carries the extracted rules plus metadata about how they
 // were produced. Heuristic=true means at least one rule came from the local
@@ -590,13 +592,20 @@ func (s *Service) OptimizeRules(mdContent string, docName string) (*OptimizeResu
 // v3 (2026-07-23): For documents > 1MB, the content is split by markdown
 // sections (##/###) and processed in parallel (3 workers). This lets users
 // upload 5MB rule docs without hitting AI context-window limits.
+//
+// v4 (2026-07-23): 分块阈值降低到 30KB。用户上传的 5-30KB 中等文档经常包含
+// 10+ 条规则，单次调用会因为 max_tokens=5000 也只能输出 10-15 条。按章节
+// 并行处理能避免单次调用的输出空间限制，让中等文档也能完整提取所有规则。
 func (s *Service) OptimizeRulesWithTimeout(mdContent string, docName string, timeout time.Duration) (*OptimizeResult, error) {
 	if timeout <= 0 {
 		timeout = 180 * time.Second
 	}
 
-	// 大文件按章节分块并行处理（单章节 ≤ 1MB，避免单 prompt 超长）
-	const singleCallThreshold = 1_000_000
+	// v4: 30KB 以上的文档按章节分块并行处理。
+	// 30KB ≈ 7.5K token（中文），按 ### 切分后单章节约 1-3K token，
+	// 每个章节独立调用 AI 一次，能提取 5-15 条规则。
+	// 多章节并行（3 worker），整体耗时反而更短，且能突破 max_tokens 限制。
+	const singleCallThreshold = 30_000
 	if len(mdContent) <= singleCallThreshold {
 		return s.optimizeRulesSingle(mdContent, docName, timeout, false, false)
 	}
@@ -606,15 +615,20 @@ func (s *Service) OptimizeRulesWithTimeout(mdContent string, docName string, tim
 // optimizeRulesSingle sends one AI call for the given MD content, with a
 // 3-tier fallback chain to guarantee non-empty output:
 //
-//   Tier 1 — primary prompt (buildRuleOptimizerPrompt). May return 0 rules if
-//            the AI is stubborn or returns a thinking/reasoning text instead
-//            of structured JSON.
-//   Tier 2 — forced prompt (buildForcedRulePrompt). Simpler and more directive;
-//            reuses 50% of the original timeout.
-//   Tier 3 — local heuristic generator. Always returns rules by mining the
-//            document for headings / code blocks / anti-pattern keywords.
-//            This is the safety net: even if the AI provider is dead, the user
-//            gets *something* useful to work with.
+//   Tier 1   — primary prompt (buildRuleOptimizerPrompt). May return 0 rules if
+//              the AI is stubborn or returns a thinking/reasoning text instead
+//              of structured JSON.
+//   Tier 1.5 — supplement call (NEW in v5): if Tier 1 returned < 5 rules AND
+//              the doc is non-trivial (>3KB), make a second "supplement" call
+//              asking the AI to extract additional rules it may have missed.
+//              This addresses the common case where the AI is "conservative"
+//              and only returns 1 rule because of format issues.
+//   Tier 2   — forced prompt (buildForcedRulePrompt). Simpler and more directive;
+//              reuses 50% of the original timeout.
+//   Tier 3   — local heuristic generator. Always returns rules by mining the
+//              document for headings / code blocks / anti-pattern keywords.
+//              This is the safety net: even if the AI provider is dead, the user
+//              gets *something* useful to work with.
 //
 // Returns the first non-empty result, or all three errors joined if every
 // tier produced nothing.
@@ -627,11 +641,40 @@ func (s *Service) optimizeRulesSingle(mdContent string, docName string, timeout 
 
 	// Tier 1: primary prompt
 	tier1, tier1Err := s.optimizeRulesWithPrompt(mdContent, docName, timeout, isChunk, truncated)
-	if tier1Err == nil && len(tier1.Violations) > 0 {
+	if tier1Err == nil && len(tier1.Violations) >= 5 {
+		// 主 prompt 至少提取 5 条规则时，认为已成功
 		return tier1, nil
 	}
 	if tier1Err != nil {
 		log.Printf("[AI OPTIMIZE] tier1 error for %s: %v", docName, tier1Err)
+	} else {
+		log.Printf("[AI OPTIMIZE] tier1 only returned %d rules for %s (target >= 5)", len(tier1.Violations), docName)
+	}
+
+	// Tier 1.5: supplement call — 告诉 AI 之前已提取的规则，让它补充新的
+	// 仅在 Tier 1 有部分结果（1-4 条）且文档非空时触发，避免对极简文档浪费时间
+	if tier1Err == nil && len(tier1.Violations) > 0 && len(mdContent) > 3000 {
+		log.Printf("[AI OPTIMIZE] tier1.5 supplement call for %s (have %d rules, asking for more)", docName, len(tier1.Violations))
+		supplementTimeout := timeout / 3
+		if supplementTimeout < 30*time.Second {
+			supplementTimeout = 30 * time.Second
+		}
+		supp, suppErr := s.optimizeRulesSupplement(mdContent, docName, tier1.Violations, supplementTimeout)
+		if suppErr == nil && len(supp.Violations) > 0 {
+			// 合并：去重（按 RuleName），保留顺序
+			merged := mergeUniqueViolations(tier1.Violations, supp.Violations)
+			log.Printf("[AI OPTIMIZE] tier1.5 supplement added %d new rules (total: %d)",
+				len(merged)-len(tier1.Violations), len(merged))
+			return &OptimizeResult{Violations: merged}, nil
+		}
+		if suppErr != nil {
+			log.Printf("[AI OPTIMIZE] tier1.5 supplement error for %s: %v", docName, suppErr)
+		}
+	}
+
+	// 如果 Tier 1 已有 >= 1 条结果，docName 又比较小，直接返回（不再尝试 Tier 2/3）
+	if tier1Err == nil && len(tier1.Violations) > 0 {
+		return tier1, nil
 	}
 
 	// Tier 2: forced prompt (simpler, more directive). Use half of the original
@@ -670,6 +713,87 @@ func (s *Service) optimizeRulesSingle(mdContent string, docName string, timeout 
 	return nil, fmt.Errorf("AI 未能生成规则（已尝试三次）: %s", strings.Join(errs, "; "))
 }
 
+// optimizeRulesSupplement is a follow-up AI call used when the primary prompt
+// returned fewer than 5 rules. It shows the AI the rules already extracted
+// and asks for additional ones. This addresses the "AI is too conservative
+// with non-standard documents" problem.
+func (s *Service) optimizeRulesSupplement(mdContent string, docName string, existing []AIViolation, timeout time.Duration) (*OptimizeResult, error) {
+	// 列出已有规则的关键信息
+	existingSummary := make([]string, 0, len(existing))
+	for _, v := range existing {
+		existingSummary = append(existingSummary, fmt.Sprintf("- [%s] %s", v.RuleID, v.RuleName))
+	}
+
+	prompt := fmt.Sprintf(`你已经从下面的 Markdown 文档中提取了以下规则：
+
+%s
+
+现在请**重新阅读**这个文档，提取**额外的、你之前可能遗漏的规则**。
+要求：
+1. **不要重复**上面已经列出的规则（即使很相似也要给出不同的角度或不同的违规点）
+2. **至少再输出 5 条**新规则，最多 15 条
+3. 每条规则都必须是文档中实际提到的（可以是隐含的、章节中的描述、代码示例中的隐含规则）
+4. 只输出 JSON 格式：{"violations": [...]}
+5. 每条规则包含: ruleId, ruleName, severity, message, suggestion, pattern
+6. ruleId 编号从 CUSTOM-%03d 开始
+7. 严格返回有效 JSON，不要截断
+
+文档名称: %s
+
+文档内容:
+"""
+%s
+"""
+`, strings.Join(existingSummary, "\n"), len(existing)+1, docName, mdContent)
+
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{
+				Role:    "system",
+				Content: `You are a code quality rule optimizer. Extract additional rules that were missed. Output ONLY valid JSON.`,
+			},
+			{
+				Role:    "user",
+				Content: prompt,
+			},
+		},
+		MaxTokens: 0,
+	}
+	return s.runOptimizeRequest(req, mdContent, docName, timeout, false)
+}
+
+// mergeUniqueViolations merges two slices of AIViolation, deduplicating by
+// RuleName (case-insensitive). Order: existing rules first, then new ones
+// not already present.
+func mergeUniqueViolations(existing, addition []AIViolation) []AIViolation {
+	seen := make(map[string]bool, len(existing))
+	merged := make([]AIViolation, 0, len(existing)+len(addition))
+	for _, v := range existing {
+		key := strings.ToLower(strings.TrimSpace(v.RuleName))
+		if key == "" {
+			key = v.RuleID
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, v)
+	}
+	for _, v := range addition {
+		key := strings.ToLower(strings.TrimSpace(v.RuleName))
+		if key == "" {
+			key = v.RuleID
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, v)
+	}
+	return merged
+}
+
 // optimizeRulesWithPrompt runs the primary AI prompt and returns the result.
 func (s *Service) optimizeRulesWithPrompt(mdContent string, docName string, timeout time.Duration, isChunk, truncated bool) (*OptimizeResult, error) {
 	prompt := buildRuleOptimizerPrompt(mdContent, docName, truncated, isChunk)
@@ -685,7 +809,8 @@ func (s *Service) optimizeRulesWithPrompt(mdContent string, docName string, time
 				Content: prompt,
 			},
 		},
-		MaxTokens: 3000,
+		// 不限制 token，保障规则提取结果完整输出
+		MaxTokens: 0,
 	}
 	return s.runOptimizeRequest(req, mdContent, docName, timeout, isChunk)
 }
@@ -706,7 +831,8 @@ func (s *Service) optimizeRulesForced(mdContent string, docName string, timeout 
 				Content: prompt,
 			},
 		},
-		MaxTokens: 2000,
+		// 不限制 token，保障强制提取结果完整输出
+		MaxTokens: 0,
 	}
 	return s.runOptimizeRequest(req, mdContent, docName, timeout, false)
 }
@@ -1113,9 +1239,25 @@ func buildRuleOptimizerPrompt(mdContent string, docName string, truncated, isChu
 **输出要求** (必须严格遵守):
 
 1. **只输出 JSON,不要任何额外文字** (不要 markdown 代码块,不要解释)
-2. **至少输出 5 条规则, 最多 30 条**
+2. **至少输出 8 条规则, 最多 30 条** —— **宁多勿少**！即使规则很相似也要拆成多条
 3. **如果文档没有明确规则**, 基于文档主题生成通用规则,**绝对不要返回空数组**
 4. **每条规则必须包含**: ruleId, ruleName, severity, message, suggestion, pattern
+
+**特别提醒 - 如何处理"非标准格式"的文档**：
+
+很多用户的 MD 文档格式并不规范，可能只是"标题 + 描述"或"标题 + 列表"。
+对于这种文档，你应该：
+- **每条独立的陈述都算一条规则**（即使它们都在同一段或同一标题下）
+- **每个独立的"应该/禁止/避免"陈述都要提取为一条规则**
+- **每个独立的项目符号（- 或 *)都要提取为一条规则**
+- **每段独立的代码块（即使没有 // bad 注释）都要尝试从中总结一条规则**
+- **如果整篇文档主题明确但内容很少**，基于该主题的通用最佳实践补充到 8 条
+
+**示例**：
+- 文档："## 代码风格\n- 使用 const\n- 避免 var\n- 命名要有意义\n- 函数不超过 50 行"
+  → 应该提取 **4 条规则**（每条项目符号一条）
+- 文档："## 安全\n不要在代码里硬编码密码、token、secret"
+  → 应该提取 **3 条规则**：硬编码密码、硬编码 token、硬编码 secret
 
 **JSON 结构**:
 {
@@ -1149,14 +1291,17 @@ func buildRuleOptimizerPrompt(mdContent string, docName string, truncated, isChu
 
 **最后强调**:
 - 绝对不要返回空 violations 数组
-- 文档即使很短或很模糊,也要基于内容生成 5 条以上规则
+- 文档即使很短或很模糊,也要基于内容生成 **8 条以上** 规则
 - 严格返回有效 JSON,不要截断
+- **核心原则: 宁多勿少** —— 多提规则比少提规则好,即使有些规则看起来很相似
 `, notes, docName, mdContent, triTick, triTick)
 }
 
 // buildForcedRulePrompt is a much simpler, more directive prompt used when the
 // primary prompt returns zero rules. It drops the "if applicable" nuance and
 // explicitly orders the model to synthesize rules from whatever text it sees.
+//
+// v2 (2026-07-23): 强化"宁多勿少"指令，从 5 条提升到 8 条
 func buildForcedRulePrompt(mdContent string, docName string) string {
 	return fmt.Sprintf(`仔细阅读下面的 Markdown 文档，把它总结成代码质量检查规则。
 
@@ -1169,12 +1314,18 @@ func buildForcedRulePrompt(mdContent string, docName string) string {
 
 要求:
 1. 无论文档格式如何，必须输出 JSON。
-2. violations 数组不能为空，至少 5 条，最多 20 条。
+2. violations 数组不能为空，**至少 8 条，最多 20 条**。宁多勿少。
 3. 如果文档有明确规则，直接提取；如果没有，根据文档主题、段落、代码示例、项目符号自己总结规则。
 4. 每条规则包含: ruleId, ruleName, severity, message, suggestion, pattern。
 5. severity 只能是 "error"/"warning"/"info"。
 6. pattern 是 JavaScript 兼容正则，匹配可能被违反的代码，简单即可（如 \bvar\b）。
 7. 只输出 JSON，不要 markdown 代码块，不要解释。
+
+特别提醒:
+- 每条独立的陈述（"应该/禁止/避免..."）都算一条规则
+- 每个独立的项目符号（- 或 *）都提取为一条规则
+- 即使文档内容很少，也要基于主题补充到 8 条
+- 不要因为觉得"差不多"就合并相似的规则
 
 示例输出:
 {
@@ -1275,7 +1426,7 @@ func (s *Service) BatchTriage(ctx context.Context, summaries []FileSummaryInput,
 				Content: prompt,
 			},
 		},
-		MaxTokens: 2000,
+		MaxTokens: 0,
 	}
 
 	raw, err := s.callAPIWithContext(ctx, req)
@@ -1330,7 +1481,7 @@ func (s *Service) AnalyzeSections(
 			{Role: "system", Content: focusedSystem},
 			{Role: "user", Content: userPrompt},
 		},
-		MaxTokens: 3000,
+		MaxTokens: 0,
 	}
 
 	body, err := s.callAPIWithContext(ctx, req)
@@ -1751,40 +1902,84 @@ func tryRepairJSON(s string) string {
 }
 
 // extractViolationsFallback tries to parse individual violation objects from a broken JSON response.
+//
+// v2 (2026-07-23): 更健壮的解析策略
+//   - 之前 objEnd < 0 时直接 break，会丢掉后续所有规则
+//   - 现在分三步恢复：
+//     1) 如果 objEnd < 0 尝试 tryRepairJSON 修复当前截断对象
+//     2) 修复后仍失败时，跳到下一个 "{" 继续扫描（不直接 break）
+//     3) 统计丢失的候选数量，写入日志便于排查
 func extractViolationsFallback(raw string) []AIViolation {
 	var violations []AIViolation
 	// Look for objects inside the "violations" array
 	start := strings.Index(raw, `"violations"`)
 	if start < 0 {
-		return nil
+		// 兼容写法：有些 AI 直接返回裸数组 [...]，没有 "violations" 键
+		start = strings.Index(raw, "[")
+		if start < 0 {
+			return nil
+		}
+	} else {
+		arrStart := strings.Index(raw[start:], "[")
+		if arrStart < 0 {
+			return nil
+		}
+		arrStart += start
+		raw = raw[arrStart:]
+		start = 0
 	}
-	arrStart := strings.Index(raw[start:], "[")
-	if arrStart < 0 {
-		return nil
-	}
-	arrStart += start
 
-	// Try to find individual JSON objects using regex-like scanning
-	objStart := strings.Index(raw[arrStart:], "{")
-	for objStart >= 0 {
-		objStart += arrStart
-		objEnd := findBalancedBrace(raw[objStart:])
-		if objEnd < 0 {
+	// Try to find individual JSON objects using balanced-brace scanning
+	scanFrom := start
+	skippedBroken := 0
+	for {
+		objStart := strings.Index(raw[scanFrom:], "{")
+		if objStart < 0 {
 			break
 		}
+		objStart += scanFrom
+
+		// 找到当前对象的闭合括号
+		objEnd := findBalancedBrace(raw[objStart:])
+		if objEnd < 0 {
+			// 闭合失败 → 当前对象被截断。先尝试 tryRepairJSON 修复它
+			// 取从这个 "{" 之后的所有剩余文本，作为待修复的"对象片段"
+			candidate := raw[objStart:]
+			if repaired := tryRepairJSON(candidate); repaired != candidate {
+				var v AIViolation
+				if err := json.Unmarshal([]byte(repaired), &v); err == nil && v.RuleID != "" {
+					violations = append(violations, v)
+					// 修复成功，假设这个对象之后就是被截断的位置，跳出
+					log.Printf("[AI] fallback: 修复截断对象成功 (ruleId=%s)", v.RuleID)
+					break
+				}
+			}
+			// 修复也失败 → 跳过这个破损的 "{"，继续扫描后续可能的完整对象
+			skippedBroken++
+			scanFrom = objStart + 1
+			continue
+		}
+
 		objStr := raw[objStart : objStart+objEnd+1]
 		var v AIViolation
 		if err := json.Unmarshal([]byte(objStr), &v); err == nil {
 			if v.RuleID != "" {
 				violations = append(violations, v)
 			}
+		} else {
+			// 单个对象解析失败：尝试修复它
+			if repaired := tryRepairJSON(objStr); repaired != objStr {
+				var v2 AIViolation
+				if err2 := json.Unmarshal([]byte(repaired), &v2); err2 == nil && v2.RuleID != "" {
+					violations = append(violations, v2)
+				}
+			}
 		}
-		// Search for next object
-		next := strings.Index(raw[objStart+objEnd+1:], "{")
-		if next < 0 {
-			break
-		}
-		objStart = objStart + objEnd + 1 + next
+		scanFrom = objStart + objEnd + 1
+	}
+
+	if skippedBroken > 0 {
+		log.Printf("[AI] fallback: 跳过 %d 个破损对象, 最终恢复 %d 条规则", skippedBroken, len(violations))
 	}
 	return violations
 }

@@ -5,10 +5,46 @@ import type {
   ScanHistory, ImprovementItem, CheckProfile, AIConfig,
 } from '../types'
 
-const BASE_URL = '/api'
+/**
+ * 动态计算 API base URL：
+ * - 开发环境（vite dev server）：相对路径 /api，由 vite proxy 转发到 9527
+ * - Electron 生产环境：从 electronAPI 读取后端实际端口（可能因 9527 被占用而变化）
+ *
+ * 在 Electron 环境下，如果后端因为端口占用自动切换了端口，
+ * 前端必须用实际端口（而不是 9527）才能访问到后端。
+ */
+function getBaseUrl(): string {
+  // 是否在 Electron 环境中
+  const inElectron = typeof window !== 'undefined' && (window as any).electronAPI?.getBackendPort
+  if (inElectron) {
+    // Electron 环境：使用后端实际端口（异步读取，但 BASE_URL 需要在 request 同步获取）
+    // 实际端口由 store 启动时同步获取并缓存到 localStorage / window 上
+    const cached = (window as any).__BACKEND_PORT__
+    if (cached && typeof cached === 'number') {
+      return `http://127.0.0.1:${cached}/api`
+    }
+    return `http://127.0.0.1:9527/api`
+  }
+  // 开发环境：使用 vite proxy 转发
+  return '/api'
+}
+
+// 缓存的 base url，避免每次 request 都重新计算
+let cachedBaseUrl: string | null = null
+function BASE_URL(): string {
+  if (cachedBaseUrl === null) {
+    cachedBaseUrl = getBaseUrl()
+  }
+  return cachedBaseUrl
+}
+
+/** 允许在 electron 端口变化时刷新缓存 */
+export function refreshApiBaseUrl() {
+  cachedBaseUrl = null
+}
 
 async function request<T>(path: string, options?: RequestInit & { signal?: AbortSignal }): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
+  const res = await fetch(`${BASE_URL()}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   }).catch(err => {

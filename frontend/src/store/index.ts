@@ -280,6 +280,21 @@ export const useStore = create<AppState>((set, get) => ({
   },
   backendOnline: false,
   checkBackend: async () => {
+    // 如果在 Electron 环境中，先获取后端实际端口（可能因 9527 被占用而变化）
+    const electronAPI = (typeof window !== 'undefined' ? (window as any).electronAPI : null)
+    if (electronAPI?.getBackendPort) {
+      try {
+        const port = await electronAPI.getBackendPort()
+        if (port && typeof port === 'number') {
+          (window as any).__BACKEND_PORT__ = port
+          // 端口变化后刷新 api.ts 的 BASE_URL 缓存
+          api.refreshApiBaseUrl()
+        }
+      } catch (e) {
+        console.warn('[QCheck] Failed to get backend port from electron:', e)
+      }
+    }
+
     try {
       await api.getBuiltinRules()
       set({ backendOnline: true })

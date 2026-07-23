@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,8 +20,51 @@ import (
 )
 
 const (
-	defaultPort = 9527
+	defaultPort     = 9527
+	portProbeRange  = 20 // 端口被占用时，自动尝试后续最多 20 个端口
 )
+
+// findAvailablePort 尝试从 startPort 开始找一个可用的端口，最多尝试 portProbeRange 次。
+// 返回可用端口号；若都不可用则返回错误。
+func findAvailablePort(startPort int) (int, error) {
+	for i := 0; i < portProbeRange; i++ {
+		port := startPort + i
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		listener, err := net.Listen("tcp", addr)
+		if err == nil {
+			// 拿到可用端口后立即关闭，让真正的 server 重新监听
+			_ = listener.Close()
+			return port, nil
+		}
+		var sysErr *net.OpError
+		if errors.As(err, &sysErr) {
+			// 端口被占用是预期错误，继续尝试下一个
+			fmt.Printf("  ⚠️  端口 %d 被占用，尝试下一个...\n", port)
+			continue
+		}
+		// 其他错误也继续尝试
+		fmt.Printf("  ⚠️  端口 %d 探测失败: %v\n", port, err)
+	}
+	return 0, fmt.Errorf("在 %d-%d 范围内未找到可用端口", startPort, startPort+portProbeRange-1)
+}
+
+// writePortFile 把实际使用的端口号写入 .backend-port 文件，供 electron 主进程读取。
+// 写入位置：exe 同目录（生产环境）或当前工作目录（开发环境）。
+func writePortFile(port int) {
+	candidates := []string{}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), ".backend-port"))
+	}
+	candidates = append(candidates, filepath.Join(".", ".backend-port"))
+
+	for _, p := range candidates {
+		if err := os.WriteFile(p, []byte(fmt.Sprintf("%d", port)), 0644); err == nil {
+			fmt.Printf("  📝 端口文件: %s\n", p)
+			return
+		}
+	}
+	fmt.Println("  ⚠️  写入端口文件失败（不影响服务运行）")
+}
 
 func main() {
 	port := defaultPort
@@ -27,7 +72,7 @@ func main() {
 	frontendDir := ""
 
 	// 命令行参数
-	flag.IntVar(&port, "port", defaultPort, "HTTP server port")
+	flag.IntVar(&port, "port", defaultPort, "HTTP server port (auto-fallback if occupied)")
 	flag.BoolVar(&serveFrontend, "serve", false, "Serve built frontend (dist) from disk")
 	flag.StringVar(&frontendDir, "frontend-dir", "", "Frontend dist directory (default: auto-detect)")
 	flag.Parse()
@@ -83,8 +128,20 @@ func main() {
 		handler = withStaticServing(router, absDir)
 	}
 
+	// 自动寻找可用端口：先尝试用户指定的端口，被占用就 +1 继续
+	actualPort, err := findAvailablePort(port)
+	if err != nil {
+		log.Fatalf("❌ %v", err)
+	}
+	if actualPort != port {
+		fmt.Printf("  ✅ 已自动切换到可用端口: %d (原 %d 被占用)\n", actualPort, port)
+	}
+
+	// 把实际端口写入文件，供 electron / 前端发现
+	writePortFile(actualPort)
+
 	server := &http.Server{
-		Addr:        fmt.Sprintf(":%d", port),
+		Addr:        fmt.Sprintf(":%d", actualPort),
 		Handler:     handler,
 		ReadTimeout: 30 * time.Second,
 		// WriteTimeout must accommodate the longest scan: AI triage (60s) +
@@ -101,8 +158,8 @@ func main() {
 		fmt.Printf("  ║          QI 代码质量检查工具              ║\n")
 		fmt.Printf("  ║        Code Quality Inspector            ║\n")
 		fmt.Printf("  ╠══════════════════════════════════════════╣\n")
-		fmt.Printf("  ║  Server:  http://localhost:%-14d║\n", port)
-		fmt.Printf("  ║  API:     http://localhost:%-5d/api      ║\n", port)
+		fmt.Printf("  ║  Server:  http://localhost:%-14d║\n", actualPort)
+		fmt.Printf("  ║  API:     http://localhost:%-5d/api      ║\n", actualPort)
 		if serveFrontend {
 			fmt.Printf("  ║  Frontend in same origin (no CORS)       ║\n")
 		}

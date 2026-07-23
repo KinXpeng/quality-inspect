@@ -1,13 +1,45 @@
 const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron')
 const path = require('path')
+const fs = require('fs')
 const { spawn } = require('child_process')
 const http = require('http')
 
 let mainWindow = null
 let backendProcess = null
+let actualBackendPort = 9527 // 由后端实际启动端口决定（可能因占用而变化）
 
 const isDev = process.env.NODE_ENV !== 'production' && !app.isPackaged
-const BACKEND_PORT = 9527
+const PREFERRED_BACKEND_PORT = 9527
+
+/**
+ * 读取后端写入的 .backend-port 文件，获取实际启动的端口。
+ * 优先 exe 同目录，找不到就尝试工作目录。
+ */
+function readPortFile() {
+  const candidates = []
+  try {
+    if (process.resourcesPath) {
+      candidates.push(path.join(process.resourcesPath, 'backend', '.backend-port'))
+      candidates.push(path.join(path.dirname(process.execPath), '.backend-port'))
+    }
+  } catch (_) { /* ignore */ }
+  candidates.push(path.join(__dirname, '..', 'dist-backend', '.backend-port'))
+  candidates.push(path.join(__dirname, '..', '.backend-port'))
+  candidates.push(path.join(process.cwd(), '.backend-port'))
+
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const content = fs.readFileSync(p, 'utf8').trim()
+        const port = parseInt(content, 10)
+        if (port > 0 && port < 65536) {
+          return port
+        }
+      }
+    } catch (_) { /* ignore */ }
+  }
+  return null
+}
 
 function startBackend() {
   const isWin = process.platform === 'win32'
@@ -21,8 +53,8 @@ function startBackend() {
     frontendDir = path.join(process.resourcesPath, 'dist')
   }
 
-  // 构建启动参数
-  const args = ['-port', String(BACKEND_PORT)]
+  // 构建启动参数 —— 传入首选端口，后端会自动 fallback 到可用端口
+  const args = ['-port', String(PREFERRED_BACKEND_PORT)]
   if (!isDev && frontendDir) {
     // Go flag 使用 - 前缀的 kebab-case
     args.push('-serve', '-frontend-dir', frontendDir.replace(/\\/g, '/'))
@@ -37,8 +69,23 @@ function startBackend() {
       windowsHide: true,
     })
 
+    // 监听后端 stdout —— 用于尽早发现后端就绪信号、提取实际端口
+    let stdoutBuffer = ''
     backendProcess.stdout.on('data', (data) => {
-      console.log('[Backend]', data.toString().trim())
+      const text = data.toString()
+      stdoutBuffer += text
+      console.log('[Backend]', text.trim())
+
+      // 解析后端写入的端口文件（fallback 机制）
+      const port = readPortFile()
+      if (port && port !== actualBackendPort) {
+        actualBackendPort = port
+        console.log(`[QCheck] Detected backend port: ${actualBackendPort}`)
+        // 通知渲染进程端口已变更
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('backend-port-changed', actualBackendPort)
+        }
+      }
     })
 
     backendProcess.stderr.on('data', (data) => {
@@ -65,15 +112,18 @@ function stopBackend() {
   }
 }
 
-/** 等待后端就绪（轮询 /api/rules/builtin） */
-function waitForBackend(maxAttempts = 30) {
+/** 等待后端就绪（轮询 /api/rules/builtin，使用实际端口） */
+function waitForBackend(maxAttempts = 60) {
   return new Promise((resolve, reject) => {
     let attempts = 0
     const check = () => {
       attempts++
-      const req = http.get(`http://127.0.0.1:${BACKEND_PORT}/api/rules/builtin`, (res) => {
+      // 每次都从端口文件读取最新端口（后端可能因占用而切换）
+      const port = readPortFile() || actualBackendPort
+      actualBackendPort = port
+      const req = http.get(`http://127.0.0.1:${port}/api/rules/builtin`, (res) => {
         if (res.statusCode === 200) {
-          console.log('[QCheck] Backend is ready')
+          console.log(`[QCheck] Backend is ready on port ${port}`)
           resolve()
         } else if (attempts < maxAttempts) {
           setTimeout(check, 500)
@@ -99,13 +149,36 @@ function waitForBackend(maxAttempts = 30) {
   })
 }
 
+function resolveIconPath() {
+  // 开发环境：从源码目录读取 logo
+  // 生产环境：从打包资源目录读取（extraResources 已单独打包 logo.png）
+  if (isDev) {
+    return path.join(__dirname, '..', 'frontend', 'src', 'assets', 'images', 'logo.png')
+  }
+  // 生产环境：extraResources 中配置了 "from": "...logo.png", "to": "logo.png"
+  // 所以 logo.png 会被打包到 resourcesPath/logo.png
+  const candidates = [
+    path.join(process.resourcesPath, 'logo.png'),
+    path.join(process.resourcesPath, 'dist', 'logo.png'),
+  ]
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p
+    } catch (_) { /* ignore */ }
+  }
+  return undefined
+}
+
 function createWindow() {
+  const iconPath = resolveIconPath()
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 1024,
     minHeight: 680,
     title: 'QCheck - 代码质量检测',
+    // 应用窗口图标 —— 使用项目自定义 logo
+    ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
@@ -118,7 +191,8 @@ function createWindow() {
     mainWindow.loadURL('http://localhost:5173')
     mainWindow.webContents.openDevTools({ mode: 'detach' })
   } else {
-    mainWindow.loadURL(`http://127.0.0.1:${BACKEND_PORT}`)
+    // 使用后端实际启动的端口（可能是 9527 也可能是因占用而 fallback 的端口）
+    mainWindow.loadURL(`http://127.0.0.1:${actualBackendPort}`)
   }
 
   mainWindow.on('closed', () => {
@@ -143,6 +217,12 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('get-app-version', () => app.getVersion())
+
+  // 前端查询实际后端端口（端口可能因占用而被自动切换）
+  ipcMain.handle('get-backend-port', () => {
+    // 优先从端口文件读（最新值），fallback 到内存值
+    return readPortFile() || actualBackendPort
+  })
 
   if (!isDev) {
     startBackend()
