@@ -1,0 +1,125 @@
+name: Build & Package
+
+on:
+  push:
+    branches: [master, main]
+    tags: ['v*']
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # Release job 需要写入权限
+  actions: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows x64 → 产出 NSIS 安装包 (.exe)
+          - os: windows-latest
+            platform: win
+            goarch: amd64
+            artifact_name: qcheck-win-x64
+            artifact_pattern: 'dist-electron/*.exe'
+
+          # macOS x64 → 产出 DMG（Apple Silicon 通过 Rosetta 2 运行）
+          - os: macos-latest
+            platform: mac
+            goarch: amd64
+            artifact_name: qcheck-mac-x64
+            artifact_pattern: 'dist-electron/*.dmg'
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # ---- Node.js ----
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      # CI 环境不需要中文镜像，直接用 npm 默认源更快
+      - name: Remove Chinese mirrors for CI
+        run: rm -f .npmrc
+        shell: bash
+
+      - name: Install root dependencies
+        run: npm ci
+
+      # ---- Go (纯 Go SQLite，无需 CGO) ----
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache-dependency-path: backend/go.sum
+
+      # ---- Frontend ----
+      - name: Install frontend dependencies
+        run: cd frontend && npm ci
+
+      - name: Build frontend
+        run: cd frontend && npx tsc -b && npx vite build
+
+      # ---- Go Backend ----
+      # Go 在 Windows 上自动追加 .exe 后缀，与 electron/main.cjs 一致
+      - name: Build Go backend (${{ matrix.goarch }})
+        run: |
+          mkdir -p dist-backend
+          cd backend
+          go build -o ../dist-backend/qcheck-server .
+        env:
+          CGO_ENABLED: 0
+          GOARCH: ${{ matrix.goarch }}
+
+      # ---- Package with electron-builder ----
+      - name: Package with electron-builder
+        run: npx electron-builder --${{ matrix.platform }} --publish never
+
+      # ---- Upload artifacts ----
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_pattern }}
+          if-no-files-found: error
+
+      # ---- Show output summary ----
+      - name: Summary
+        shell: bash
+        run: |
+          echo "### ${{ matrix.platform }} 构建完成" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          ls -lh dist-electron/
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+  # ================================================================
+  # 打 tag（v*）时自动创建 GitHub Release 并附上安装包
+  # ================================================================
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Display downloaded artifacts
+        run: find artifacts -type f -ls
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          draft: false
+          prerelease: ${{ contains(github.ref, '-rc') || contains(github.ref, '-beta') || contains(github.ref, '-alpha') }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
