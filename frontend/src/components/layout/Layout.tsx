@@ -219,12 +219,11 @@ export default function Layout({ children }: { children: ReactNode }) {
         </div>
       </aside>
 
-      {/* 主内容 */}
-      <main className="flex-1 flex flex-col overflow-hidden bg-surface-50 dark:bg-surface-950">
-        {/* 顶栏 —— 透明背景，融入内容区 */}
-        <header className="h-16 flex items-center justify-between px-6 flex-shrink-0 z-10">
-          <div className="flex items-center gap-3">
-            <div className="h-5 w-px bg-surface-200 dark:bg-surface-700" />
+      {/* 主内容 —— main 容器统一提供"基础色 + 网格背景"，header 和内容区都透明，视觉上完全融合 */}
+      <main className="flex-1 flex flex-col overflow-hidden bg-surface-50 dark:bg-surface-950 bg-grid">
+        {/* 顶栏 —— 完全透明，背景透出 main 的"基础色 + 网格" */}
+        <header className="h-16 flex items-center justify-between px-6 flex-shrink-0 z-10 bg-transparent">
+          <div className="flex items-center gap-2.5">
             <span className="text-[13px] font-semibold text-surface-700 dark:text-surface-200">
               {currentLabel}
             </span>
@@ -246,8 +245,8 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        {/* 内容区 —— 与顶部 header 共用同一背景色，融为一体 */}
-        <div ref={contentScrollRef} className="flex-1 overflow-y-auto bg-grid">
+        {/* 内容区 —— 完全透明，背景也是 main 的"基础色 + 网格" */}
+        <div ref={contentScrollRef} className="flex-1 overflow-y-auto">
           <div className="page-enter">
             {children}
           </div>

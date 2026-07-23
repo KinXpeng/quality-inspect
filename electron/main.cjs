@@ -169,6 +169,13 @@ function resolveIconPath() {
   return undefined
 }
 
+/** 通知渲染进程当前窗口最大化状态 */
+function sendMaximizedState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('window-maximized-changed', mainWindow.isMaximized())
+  }
+}
+
 function createWindow() {
   const iconPath = resolveIconPath()
   mainWindow = new BrowserWindow({
@@ -179,6 +186,9 @@ function createWindow() {
     title: 'QCheck - 代码质量检测',
     // 应用窗口图标 —— 使用项目自定义 logo
     ...(iconPath ? { icon: iconPath } : {}),
+    // frame: false 隐藏系统原生标题栏，由前端自定义标题栏替代
+    // 这样标题栏背景色能与应用内容完全融合
+    frame: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
@@ -186,6 +196,10 @@ function createWindow() {
     },
     autoHideMenuBar: true,
   })
+
+  // 窗口最大化/还原状态变化时通知渲染进程
+  mainWindow.on('maximize', sendMaximizedState)
+  mainWindow.on('unmaximize', sendMaximizedState)
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173')
@@ -222,6 +236,22 @@ app.whenReady().then(async () => {
   ipcMain.handle('get-backend-port', () => {
     // 优先从端口文件读（最新值），fallback 到内存值
     return readPortFile() || actualBackendPort
+  })
+
+  // 窗口控制（frame: false 模式下由前端自定义标题栏的按钮触发）
+  ipcMain.on('window-minimize', () => {
+    if (mainWindow) mainWindow.minimize()
+  })
+  ipcMain.on('window-maximize', () => {
+    if (!mainWindow) return
+    mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize()
+  })
+  ipcMain.on('window-close', () => {
+    if (mainWindow) mainWindow.close()
+  })
+  // 前端查询当前窗口最大化状态
+  ipcMain.handle('window-is-maximized', () => {
+    return mainWindow ? mainWindow.isMaximized() : false
   })
 
   if (!isDev) {

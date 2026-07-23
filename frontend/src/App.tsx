@@ -1,5 +1,5 @@
 import { Routes, Route } from 'react-router-dom'
-import { useEffect } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import { useStore } from './store'
 import Layout from './components/layout/Layout'
 import DashboardPage from './components/dashboard/DashboardPage'
@@ -10,7 +10,9 @@ import ResultsPage from './components/results/ResultsPage'
 import QualityPage from './components/quality/QualityPage'
 import ReportsPage from './components/reports/ReportsPage'
 import SettingsPage from './components/settings/SettingsPage'
-import { WifiOff, RefreshCw } from 'lucide-react'
+import { WifiOff, RefreshCw, Minus, Square, X } from 'lucide-react'
+
+// ---- 后端断连提示 ----
 
 function Banner() {
   const backendOnline = useStore(s => s.backendOnline)
@@ -34,6 +36,100 @@ function Banner() {
   )
 }
 
+// ---- 自定义标题栏（替代系统原生标题栏，frame: false 模式） ----
+
+function TitleBar() {
+  const [maximized, setMaximized] = useState(false)
+
+  // 检测 Electron 环境：只有 frame: false 模式下才显示自定义标题栏
+  const api = (typeof window !== 'undefined' ? (window as any).electronAPI : null) as {
+    minimizeWindow?: () => void
+    maximizeWindow?: () => void
+    closeWindow?: () => void
+    isMaximized?: () => Promise<boolean>
+    onMaximizedChanged?: (cb: (v: boolean) => void) => () => void
+  } | null
+
+  const inElectron = !!(api?.minimizeWindow)
+
+  useEffect(() => {
+    if (!api?.isMaximized) return
+    api.isMaximized().then(setMaximized).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (!api?.onMaximizedChanged) return
+    return api.onMaximizedChanged(setMaximized)
+  }, [])
+
+  const minimize = useCallback(() => api?.minimizeWindow?.(), [api])
+  const toggleMax = useCallback(() => api?.maximizeWindow?.(), [api])
+  const closeWin = useCallback(() => api?.closeWindow?.(), [api])
+
+  // 非 Electron 环境不显示
+  if (!inElectron) return null
+
+  const btnBase = 'h-full w-12 flex items-center justify-center transition-colors'
+  const btnHover = 'hover:bg-surface-200 dark:hover:bg-surface-700'
+  const btnCloseHover = 'hover:bg-red-600 hover:text-white dark:hover:bg-red-600'
+
+  return (
+    <div
+      className="flex items-center justify-between h-9 flex-shrink-0 select-none
+        bg-surface-50 dark:bg-surface-950"
+      style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+    >
+      {/* 左侧可拖拽区域：应用标题 */}
+      <div className="flex items-center gap-2 pl-3">
+        <span
+          className="text-[12px] font-semibold text-surface-600 dark:text-surface-400 tracking-tight pointer-events-none"
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
+          QCheck
+        </span>
+      </div>
+
+      {/* 右侧窗口控制按钮 */}
+      <div
+        className="flex items-center h-full"
+        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+      >
+        {/* 最小化 */}
+        <button
+          onClick={minimize}
+          className={`${btnBase} ${btnHover}`}
+          title="最小化"
+          aria-label="最小化"
+        >
+          <Minus size={14} className="text-surface-500 dark:text-surface-400" />
+        </button>
+
+        {/* 最大化 / 还原 */}
+        <button
+          onClick={toggleMax}
+          className={`${btnBase} ${btnHover}`}
+          title={maximized ? '还原' : '最大化'}
+          aria-label={maximized ? '还原' : '最大化'}
+        >
+          <Square size={12} className="text-surface-500 dark:text-surface-400" />
+        </button>
+
+        {/* 关闭 */}
+        <button
+          onClick={closeWin}
+          className={`${btnBase} ${btnCloseHover}`}
+          title="关闭"
+          aria-label="关闭"
+        >
+          <X size={15} className="text-surface-500 dark:text-surface-400" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+// ---- App 主入口 ----
+
 export default function App() {
   const loadBuiltinRules = useStore(s => s.loadBuiltinRules)
   const loadMdRules = useStore(s => s.loadMdRules)
@@ -52,6 +148,8 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen overflow-hidden">
+      {/* 自定义标题栏（Electron 环境） / 浏览器环境不显示 */}
+      <TitleBar />
       <Banner />
       <Layout>
         <Routes>
