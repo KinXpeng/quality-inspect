@@ -271,17 +271,44 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 		// 后端不假设任何特定 provider 的默认值
 
 	svc := ai.NewService(*aiCfg)
-	violations, err := svc.OptimizeRules(request.Content, request.Name)
+	result, err := svc.OptimizeRules(request.Content, request.Name)
 	if err != nil {
-		// 截断长错误信息，避免前端报错时显示一大坨
+		// 分类错误，HTTP 状态码和文案匹配具体原因
 		msg := err.Error()
 		if len(msg) > 300 {
 			msg = msg[:300] + "…"
 		}
-		writeError(w, http.StatusBadGateway, "AI 优化规则失败: "+msg)
+		lowMsg := strings.ToLower(msg)
+		status := http.StatusBadGateway
+		switch {
+		case strings.Contains(msg, "超时") || strings.Contains(lowMsg, "deadline") || strings.Contains(lowMsg, "timeout"):
+			status = http.StatusGatewayTimeout
+		case strings.Contains(msg, "解析失败") || strings.Contains(msg, "JSON"):
+			status = http.StatusUnprocessableEntity
+		case strings.Contains(msg, "鉴权") || strings.Contains(msg, "API Key"):
+			status = http.StatusUnauthorized
+		case strings.Contains(msg, "熔断"):
+			status = http.StatusServiceUnavailable
+		}
+		writeError(w, status, "AI 优化规则失败: "+msg)
 		return
 	}
 
+	if result == nil || len(result.Violations) == 0 {
+		// AI 成功响应但 0 条规则（理论上不会再发生，因为 service 有三层兜底）
+		writeJSON(w, http.StatusOK, models.ParseMdRulesResponse{
+			Success: true,
+			Rules:   []models.CheckRule{},
+			Errors: []string{
+				"AI 未能从该 MD 文档中识别出规则",
+				"建议: 1) 文档添加更明确的规则标题(如 ## 规则 1: xxx) 2) 文档加上 bad/good 代码示例 3) 关闭 AI 优化使用普通解析",
+			},
+		})
+		return
+	}
+
+	violations := result.Violations
+	heuristicUsed := result.Heuristic
 	optimized := make([]models.CheckRule, 0, len(violations))
 	counter := 0
 	for _, v := range violations {
@@ -343,6 +370,11 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 				pattern = inferPattern(v.Message + v.Code)
 			}
 		}
+		// 最终兜底：如果还是空 pattern，提取 message 中第一个英文/中文关键字作为宽泛 pattern
+		// 避免规则被 checker 完全跳过（"正则表达式为空"），让规则至少能在某种范围内匹配
+		if pattern == "" {
+			pattern = fallbackKeywordPattern(v.RuleName, v.Message)
+		}
 
 		ruleName := v.RuleName
 		if ruleName == "" && v.Message != "" {
@@ -384,9 +416,10 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 	}
 
 	writeJSON(w, http.StatusOK, models.ParseMdRulesResponse{
-		Success: true,
-		Rules:   optimized,
-		Errors:  nil,
+		Success:   true,
+		Rules:     optimized,
+		Errors:    nil,
+		Heuristic: heuristicUsed,
 	})
 }
 
@@ -464,6 +497,39 @@ func inferPattern(text string) string {
 // Returns nil on success, or the compile error.
 func regexpCompileCheck(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(pattern)
+}
+
+// fallbackKeywordPattern is the last-resort pattern when both the AI output
+// and inferPattern come up empty. It scans ruleName/message for a meaningful
+// identifier (e.g. "console.log", "dangerouslySetInnerHTML", "v-html") and
+// returns a permissive word-boundary regex around it.
+//
+// The resulting pattern is intentionally broad — better to over-match (which
+// the checker already caps via MaxMatchesPerRulePerFile) than to skip the rule
+// entirely, which would leave the user with a rule that does nothing.
+func fallbackKeywordPattern(ruleName, message string) string {
+	combined := ruleName + " " + message
+	combined = strings.TrimSpace(combined)
+	if combined == "" {
+		return ""
+	}
+
+	// 1) 优先从 message 里抽取形如 identifier.xxx 或 symbol(...) 的代码模式
+	codeLike := regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+|\b[A-Za-z_][A-Za-z0-9_]*\s*\(`)
+	if m := codeLike.FindString(combined); m != "" {
+		// 转义后包成单词边界
+		escaped := regexp.QuoteMeta(strings.TrimSpace(m))
+		return `\b` + escaped
+	}
+
+	// 2) 抽 message 里第一个看起来像代码 token 的连续字符（驼峰、kebab、含数字/字母/下划线）
+	tokens := regexp.MustCompile(`[A-Za-z][A-Za-z0-9_-]{2,}`)
+	if m := tokens.FindString(combined); m != "" {
+		escaped := regexp.QuoteMeta(m)
+		return `\b` + escaped
+	}
+
+	return ""
 }
 
 // DELETE /api/rules/custom — 删除所有自定义规则

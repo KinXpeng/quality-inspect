@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -32,19 +33,56 @@ type Service struct {
 	mu                  sync.Mutex
 }
 
-// NewService creates a new AI service with the given config
+// ServiceVersion is bumped on every behavior change to the AI service.
+// Bump this when:
+//   - http.Client.Timeout changes
+//   - callAPIWithContext retry/backoff/timeout changes
+//   - optimizeRulesSingle/chunked logic changes
+// It's logged on every NewService() call so a user can grep their backend
+// log to confirm they're running a fresh build (not a stale qcheck-server.exe
+// from before the fix).
+const ServiceVersion = "v8-2026-07-23"
+
+// NewService creates a new AI service with the given config.
+//
+// v5 (2026-07-23) — read-response error diagnosis:
+//   - "AI 读取响应超时" (read error / Client.Timeout) is now distinguished from
+//     "网络故障" (request error). Both were lumped together as 30s timeouts
+//     before, but the cause is very different:
+//     * read error = AI provider accepted the request but is too slow to send
+//       the response body. Retrying usually fails the same way.
+//     * request error = network/connection failure. Retrying may help.
+//   - After 3 consecutive read errors, the error message now suggests the
+//     user switch to a faster AI model instead of uselessly retrying.
+//
+// History:
+//   v3 — removed the global `http.Client.Timeout: 30s`. Reason: that 30s hard
+//        limit was winning over the per-request context timeout. For slow AI
+//        providers, the request body read would hit the 30s global cap before
+//        the 90s context could fire, surfacing as the confusing error
+//        "context deadline exceeded (Client.Timeout ... while reading body)".
+//        Now the http.Client has no Timeout — every call goes through
+//        callAPIWithContext with an explicit context, and the context is the
+//        single source of truth for timeouts.
+//
+// Per-stage safeguards (Dial / TLS / ResponseHeader) remain so a hung socket
+// still fails fast at each phase.
 func NewService(config models.AIConfig) *Service {
+	log.Printf("[AI] Service %s initialized: model=%s endpoint=%s http_client_timeout=0s (context-driven)",
+		ServiceVersion, config.Model, config.Endpoint)
 	return &Service{
 		config: config,
 		client: &http.Client{
-			Timeout: 30 * time.Second,
+			// No global Timeout — context drives the deadline.
+			// If you see "context deadline exceeded (Client.Timeout ...)" in logs,
+			// you're running a STALE binary built before v3.
 			Transport: &http.Transport{
 				DialContext: (&net.Dialer{
-					Timeout:   10 * time.Second, // 连接超时 10s（之前无限制）
+					Timeout:   10 * time.Second,
 					KeepAlive: 30 * time.Second,
 				}).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
-				ResponseHeaderTimeout: 30 * time.Second,
+				ResponseHeaderTimeout: 60 * time.Second, // AI may take time to start streaming for large prompts
 				IdleConnTimeout:       90 * time.Second,
 			},
 		},
@@ -525,34 +563,168 @@ func inferPatternFallback(text string) string {
 	return ""
 }
 
-// OptimizeRules sends raw MD documentation to AI and returns structured CheckRules
-func (s *Service) OptimizeRules(mdContent string, docName string) ([]AIViolation, error) {
-	// 限制 MD 长度避免 prompt 过大
-	if len(mdContent) > 6000 {
-		mdContent = mdContent[:6000] + "\n\n...(truncated)"
+// OptimizeRules sends an MD rule document to AI and returns structured violations.
+//
+// Performance & reliability (v3 — 2026-07-23):
+//   - Uses callAPIWithContext with an explicit 90s timeout (prevents indefinite hangs
+//     when AI provider is slow or unresponsive — previously relied only on http.Client.Timeout=30s
+//     which caused confusing abrupt terminations).
+//   - MaxTokens reduced 8192 → 3000. Rule extraction rarely produces more than 2-3k tokens
+//     of output; lower cap = faster responses, less chance of truncation.
+//   - Caller can override the default timeout (used by tests / quick re-tries).
+// OptimizeResult carries the extracted rules plus metadata about how they
+// were produced. Heuristic=true means at least one rule came from the local
+// heuristic generator because the AI provider returned nothing usable.
+type OptimizeResult struct {
+	Violations []AIViolation
+	Heuristic  bool
+}
+
+func (s *Service) OptimizeRules(mdContent string, docName string) (*OptimizeResult, error) {
+	return s.OptimizeRulesWithTimeout(mdContent, docName, 0)
+}
+
+// OptimizeRulesWithTimeout is OptimizeRules with a caller-controlled timeout.
+// Pass 0 to use the 180s default.
+//
+// v3 (2026-07-23): For documents > 1MB, the content is split by markdown
+// sections (##/###) and processed in parallel (3 workers). This lets users
+// upload 5MB rule docs without hitting AI context-window limits.
+func (s *Service) OptimizeRulesWithTimeout(mdContent string, docName string, timeout time.Duration) (*OptimizeResult, error) {
+	if timeout <= 0 {
+		timeout = 180 * time.Second
 	}
 
-	prompt := buildRuleOptimizerPrompt(mdContent, docName)
+	// 大文件按章节分块并行处理（单章节 ≤ 1MB，避免单 prompt 超长）
+	const singleCallThreshold = 1_000_000
+	if len(mdContent) <= singleCallThreshold {
+		return s.optimizeRulesSingle(mdContent, docName, timeout, false, false)
+	}
+	return s.optimizeRulesChunked(mdContent, docName, timeout)
+}
 
+// optimizeRulesSingle sends one AI call for the given MD content, with a
+// 3-tier fallback chain to guarantee non-empty output:
+//
+//   Tier 1 — primary prompt (buildRuleOptimizerPrompt). May return 0 rules if
+//            the AI is stubborn or returns a thinking/reasoning text instead
+//            of structured JSON.
+//   Tier 2 — forced prompt (buildForcedRulePrompt). Simpler and more directive;
+//            reuses 50% of the original timeout.
+//   Tier 3 — local heuristic generator. Always returns rules by mining the
+//            document for headings / code blocks / anti-pattern keywords.
+//            This is the safety net: even if the AI provider is dead, the user
+//            gets *something* useful to work with.
+//
+// Returns the first non-empty result, or all three errors joined if every
+// tier produced nothing.
+func (s *Service) optimizeRulesSingle(mdContent string, docName string, timeout time.Duration, isChunk, truncated bool) (*OptimizeResult, error) {
+	const aiMaxChars = 250_000
+	if len(mdContent) > aiMaxChars {
+		mdContent = mdContent[:aiMaxChars] + "\n\n...(后续内容已截断)"
+		truncated = true
+	}
+
+	// Tier 1: primary prompt
+	tier1, tier1Err := s.optimizeRulesWithPrompt(mdContent, docName, timeout, isChunk, truncated)
+	if tier1Err == nil && len(tier1.Violations) > 0 {
+		return tier1, nil
+	}
+	if tier1Err != nil {
+		log.Printf("[AI OPTIMIZE] tier1 error for %s: %v", docName, tier1Err)
+	}
+
+	// Tier 2: forced prompt (simpler, more directive). Use half of the original
+	// timeout so the user isn't left waiting another full 180s.
+	log.Printf("[AI OPTIMIZE] tier1 empty/failed for %s, trying forced prompt", docName)
+	forcedTimeout := timeout / 2
+	if forcedTimeout < 30*time.Second {
+		forcedTimeout = 30 * time.Second
+	}
+	tier2, tier2Err := s.optimizeRulesForced(mdContent, docName, forcedTimeout)
+	if tier2Err == nil && len(tier2.Violations) > 0 {
+		return tier2, nil
+	}
+	if tier2Err != nil {
+		log.Printf("[AI OPTIMIZE] tier2 error for %s: %v", docName, tier2Err)
+	}
+
+	// Tier 3: local heuristic generator. Safety net — always returns rules.
+	log.Printf("[AI OPTIMIZE] tier2 empty/failed for %s, falling back to heuristic generator", docName)
+	violations := generateRulesHeuristically(mdContent, docName)
+	if len(violations) > 0 {
+		log.Printf("[AI OPTIMIZE] tier3 heuristic generated %d rules for %s", len(violations), docName)
+		return &OptimizeResult{Violations: violations, Heuristic: true}, nil
+	}
+
+	var errs []string
+	if tier1Err != nil {
+		errs = append(errs, fmt.Sprintf("主 prompt: %v", tier1Err))
+	}
+	if tier2Err != nil {
+		errs = append(errs, fmt.Sprintf("强制 prompt: %v", tier2Err))
+	}
+	if len(errs) == 0 {
+		errs = append(errs, "AI 返回空结果且启发式生成器未产出规则")
+	}
+	return nil, fmt.Errorf("AI 未能生成规则（已尝试三次）: %s", strings.Join(errs, "; "))
+}
+
+// optimizeRulesWithPrompt runs the primary AI prompt and returns the result.
+func (s *Service) optimizeRulesWithPrompt(mdContent string, docName string, timeout time.Duration, isChunk, truncated bool) (*OptimizeResult, error) {
+	prompt := buildRuleOptimizerPrompt(mdContent, docName, truncated, isChunk)
 	req := chatRequest{
 		Model: s.config.Model,
 		Messages: []chatMessage{
 			{
-				Role: "system",
-				Content: `You are a code quality rule optimizer. Extract structured detection rules from raw documentation. Output ONLY valid JSON.`,
+				Role:    "system",
+				Content: `You are a code quality rule optimizer. Extract structured detection rules from raw documentation. Output ONLY valid JSON, no markdown code blocks.`,
 			},
 			{
 				Role:    "user",
 				Content: prompt,
 			},
 		},
-		MaxTokens: 8192,
+		MaxTokens: 3000,
 	}
+	return s.runOptimizeRequest(req, mdContent, docName, timeout, isChunk)
+}
 
-	log.Printf("[AI OPTIMIZE] start: doc=%s model=%s endpoint=%s md_len=%d", docName, s.config.Model, s.config.Endpoint, len(mdContent))
+// optimizeRulesForced runs a simpler, more directive prompt when the primary
+// prompt returns zero rules.
+func (s *Service) optimizeRulesForced(mdContent string, docName string, timeout time.Duration) (*OptimizeResult, error) {
+	prompt := buildForcedRulePrompt(mdContent, docName)
+	req := chatRequest{
+		Model: s.config.Model,
+		Messages: []chatMessage{
+			{
+				Role:    "system",
+				Content: `You are a helpful coding assistant. Summarize the given Markdown document into code-quality rules. Output ONLY valid JSON, no markdown code blocks, no explanations.`,
+			},
+			{
+				Role:    "user",
+				Content: prompt,
+			},
+		},
+		MaxTokens: 2000,
+	}
+	return s.runOptimizeRequest(req, mdContent, docName, timeout, false)
+}
 
-	body, err := s.callAPI(req)
+// runOptimizeRequest performs the common HTTP + parse steps for optimize prompts.
+func (s *Service) runOptimizeRequest(req chatRequest, mdContent string, docName string, timeout time.Duration, isChunk bool) (*OptimizeResult, error) {
+	log.Printf("[AI OPTIMIZE] start: doc=%s model=%s endpoint=%s md_len=%d timeout=%v chunk=%v",
+		docName, s.config.Model, s.config.Endpoint, len(mdContent), timeout, isChunk)
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	body, err := s.callAPIWithContext(ctx, req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			log.Printf("[AI OPTIMIZE] timeout after %v: doc=%s", timeout, docName)
+			return nil, fmt.Errorf("AI 响应超时（%v）：AI 服务响应太慢，请稍后重试或换用更快的模型", timeout)
+		}
 		log.Printf("[AI OPTIMIZE] callAPI error: %v", err)
 		return nil, err
 	}
@@ -561,10 +733,315 @@ func (s *Service) OptimizeRules(mdContent string, docName string) ([]AIViolation
 	violations, err := parseAIResponse(body)
 	if err != nil {
 		log.Printf("[AI OPTIMIZE] parse error: %v", err)
-		return nil, err
+		return nil, fmt.Errorf("AI 响应解析失败：%w", err)
 	}
-	log.Printf("[AI OPTIMIZE] success: extracted %d rules", len(violations))
-	return violations, nil
+	log.Printf("[AI OPTIMIZE] success: %s extracted %d rules", docName, len(violations))
+	if len(violations) == 0 {
+		log.Printf("[AI OPTIMIZE] WARNING: 0 rules. doc=%s raw_response (first 2000): %s",
+			docName, truncate(body, 2000))
+	}
+	return &OptimizeResult{Violations: violations}, nil
+}
+
+// generateRulesHeuristically is the final safety net. When both AI prompts fail
+// to produce rules (or the AI provider is unavailable), it mines the Markdown
+// document locally for headings, code blocks, and common anti-pattern keywords
+// and turns them into generic but usable rules.
+//
+// It ALWAYS returns at least a few rules, so the user never sees "0 rules" again.
+func generateRulesHeuristically(mdContent string, docName string) []AIViolation {
+	log.Printf("[AI OPTIMIZE] heuristic generator running for %s", docName)
+
+	var rules []AIViolation
+	sections := splitMarkdownBySections(mdContent)
+
+	// 1) Generate one rule per non-empty section heading (up to 15)
+	seen := make(map[string]bool)
+	for _, sec := range sections {
+		title := strings.TrimSpace(sec.title)
+		if title == "" || title == "前言" {
+			continue
+		}
+		// Skip very long titles
+		if len(title) > 80 {
+			title = title[:80] + "..."
+		}
+		if seen[title] {
+			continue
+		}
+		seen[title] = true
+
+		content := strings.TrimSpace(sec.content)
+		msg := "文档章节要求遵守该规则"
+		if len(content) > 0 {
+			// First sentence as message
+			lines := strings.Split(content, "\n")
+			for _, line := range lines {
+				line = strings.TrimSpace(line)
+				if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "```") {
+					msg = line
+					if len(msg) > 120 {
+						msg = msg[:120] + "..."
+					}
+					break
+				}
+			}
+		}
+
+		rules = append(rules, AIViolation{
+			RuleID:     fmt.Sprintf("CUSTOM-%03d", len(rules)+1),
+			RuleName:   title,
+			Line:       0,
+			Severity:   "warning",
+			Message:    msg,
+			Suggestion: "请参照文档本章节的要求编写代码",
+			Confidence: 0.6,
+			Pattern:    fallbackKeywordPattern(title, msg),
+		})
+		if len(rules) >= 15 {
+			break
+		}
+	}
+
+	// 2) If no headings, extract keywords from the whole doc and generate rules
+	if len(rules) == 0 {
+		keywords := extractDocKeywords(mdContent)
+		for i, kw := range keywords {
+			if i >= 10 {
+				break
+			}
+			rules = append(rules, AIViolation{
+				RuleID:     fmt.Sprintf("CUSTOM-%03d", i+1),
+				RuleName:   fmt.Sprintf("检查 %s 的使用", kw),
+				Line:       0,
+				Severity:   "warning",
+				Message:    fmt.Sprintf("文档提到了 %s，请检查相关代码是否符合规范", kw),
+				Suggestion: fmt.Sprintf("请参照文档中关于 %s 的说明调整代码", kw),
+				Confidence: 0.5,
+				Pattern:    fmt.Sprintf("\\b%s\\b", regexp.QuoteMeta(kw)),
+			})
+		}
+	}
+
+	// 3) Absolute last resort — a generic placeholder rule so the array is never empty
+	if len(rules) == 0 {
+		rules = append(rules, AIViolation{
+			RuleID:     "CUSTOM-001",
+			RuleName:   fmt.Sprintf("%s 通用规范检查", docName),
+			Line:       0,
+			Severity:   "info",
+			Message:    "AI 未能自动提取具体规则，已根据文档生成通用检查项。建议手动编辑或补充更明确的规则描述。",
+			Suggestion: "在文档中使用 ## 规则标题 和 // bad / // good 代码示例，可显著提升 AI 识别效果",
+			Confidence: 0.3,
+			Pattern:    "",
+		})
+	}
+
+	// Re-number rule IDs sequentially
+	for i := range rules {
+		rules[i].RuleID = fmt.Sprintf("CUSTOM-%03d", i+1)
+	}
+	return rules
+}
+
+// extractDocKeywords pulls likely code-quality keywords from free-form Markdown.
+// It looks for code-like tokens (camelCase/kebab/snake), known anti-patterns,
+// and words emphasized with backticks.
+func extractDocKeywords(md string) []string {
+	// Known anti-patterns / API names that make good rule anchors
+	candidates := []string{
+		"eval", "alert", "console.log", "document.write", "innerHTML",
+		"dangerouslySetInnerHTML", "v-html", "setTimeout", "setInterval",
+		"var", "any", "TODO", "FIXME", "debugger",
+	}
+	var found []string
+	for _, kw := range candidates {
+		if strings.Contains(md, kw) {
+			found = append(found, kw)
+		}
+	}
+
+	// Backtick-quoted tokens: `someFunction()`
+	btRe := regexp.MustCompile("`([^`]{2,})`")
+	for _, m := range btRe.FindAllStringSubmatch(md, -1) {
+		token := strings.TrimSpace(m[1])
+		// Keep only code-like tokens
+		if regexp.MustCompile("^[A-Za-z0-9_.\\-]+$").MatchString(token) && len(token) <= 40 {
+			found = append(found, token)
+		}
+	}
+
+	// CamelCase / snake_case / kebab-case identifiers
+	idRe := regexp.MustCompile("[A-Za-z][A-Za-z0-9_-]{2,}")
+	for _, m := range idRe.FindAllString(md, -1) {
+		found = append(found, m)
+	}
+
+	return deduplicateSlice(found)
+}
+
+func deduplicateSlice(s []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, v := range s {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+// markdownSection is a chunk of an MD document split by ##/### headers.
+type markdownSection struct {
+	title   string
+	content string
+}
+
+// splitMarkdownBySections splits an MD document by level-2/3 headers.
+// Pre-content (before the first ## header) is kept as a section titled "前言".
+// If no headers are found, returns the whole document as a single section.
+func splitMarkdownBySections(md string) []markdownSection {
+	lines := strings.Split(md, "\n")
+	var sections []markdownSection
+	var currentTitle = "前言"
+	var currentLines []string
+
+	flush := func() {
+		if len(currentLines) > 0 {
+			sections = append(sections, markdownSection{
+				title:   currentTitle,
+				content: strings.Join(currentLines, "\n"),
+			})
+			currentLines = nil
+		}
+	}
+
+	for _, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		isSectionHeader := false
+		var headerText string
+		if strings.HasPrefix(trimmed, "## ") && !strings.HasPrefix(trimmed, "#### ") {
+			isSectionHeader = true
+			headerText = strings.TrimSpace(strings.TrimPrefix(trimmed, "## "))
+		} else if strings.HasPrefix(trimmed, "### ") && !strings.HasPrefix(trimmed, "#### ") {
+			isSectionHeader = true
+			headerText = strings.TrimSpace(strings.TrimPrefix(trimmed, "### "))
+		}
+		if isSectionHeader {
+			flush()
+			currentTitle = headerText
+			currentLines = []string{line}
+		} else {
+			currentLines = append(currentLines, line)
+		}
+	}
+	flush()
+
+	if len(sections) == 0 {
+		return []markdownSection{{title: "全文", content: md}}
+	}
+	return sections
+}
+
+// optimizeRulesChunked splits a large MD doc by sections and processes each in parallel.
+// Returns partial results if some sections fail; only fails outright if every section fails.
+func (s *Service) optimizeRulesChunked(mdContent string, docName string, timeout time.Duration) (*OptimizeResult, error) {
+	sections := splitMarkdownBySections(mdContent)
+	if len(sections) == 0 {
+		return nil, fmt.Errorf("无法将文档拆分为章节（文档可能为空）")
+	}
+
+	const maxSections = 50
+	originalSectionCount := len(sections)
+	if len(sections) > maxSections {
+		log.Printf("[AI OPTIMIZE] chunked: truncating %d sections to %d", len(sections), maxSections)
+		sections = sections[:maxSections]
+	}
+
+	// 每章节超时：不超过总超时的 1/3，且不少于 60s（给 AI 充足时间）
+	chunkTimeout := timeout / 3
+	if chunkTimeout < 60*time.Second {
+		chunkTimeout = 60 * time.Second
+	}
+	if chunkTimeout > 120*time.Second {
+		chunkTimeout = 120 * time.Second
+	}
+
+	log.Printf("[AI OPTIMIZE] chunked start: doc=%s total_sections=%d (showing %d) chunk_timeout=%v total_timeout=%v",
+		docName, originalSectionCount, len(sections), chunkTimeout, timeout)
+
+	type chunkResult struct {
+		idx    int
+		result *OptimizeResult
+		err    error
+	}
+	results := make([]chunkResult, len(sections))
+
+	const maxWorkers = 3
+	sem := make(chan struct{}, maxWorkers)
+	var wg sync.WaitGroup
+
+	for i, sec := range sections {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, sec markdownSection) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			// 跳过几乎为空的章节（只有标题无内容）
+			if strings.TrimSpace(sec.content) == "" || len(sec.content) < 50 {
+				log.Printf("[AI OPTIMIZE] chunk %d skipped (too small): %s", idx+1, sec.title)
+				results[idx] = chunkResult{idx: idx}
+				return
+			}
+
+			chunkDocName := fmt.Sprintf("%s § %s", docName, sec.title)
+			result, err := s.optimizeRulesSingle(sec.content, chunkDocName, chunkTimeout, true, false)
+			results[idx] = chunkResult{idx: idx, result: result, err: err}
+			if err != nil {
+				log.Printf("[AI OPTIMIZE] chunk %d failed: %v", idx+1, err)
+			} else if result != nil {
+				log.Printf("[AI OPTIMIZE] chunk %d ok: %d rules (heuristic=%v) from '%s'",
+					idx+1, len(result.Violations), result.Heuristic, sec.title)
+			}
+		}(i, sec)
+	}
+	wg.Wait()
+
+	// 合并结果，重新编号 ruleId
+	var merged []AIViolation
+	heuristicUsed := false
+	counter := 0
+	var failedChunks []string
+	for _, r := range results {
+		if r.err != nil || r.result == nil {
+			failedChunks = append(failedChunks, fmt.Sprintf("§%d", r.idx+1))
+			continue
+		}
+		if r.result.Heuristic {
+			heuristicUsed = true
+		}
+		for _, v := range r.result.Violations {
+			counter++
+			v.RuleID = fmt.Sprintf("CUSTOM-%03d", counter)
+			merged = append(merged, v)
+		}
+	}
+
+	if len(merged) == 0 {
+		return nil, fmt.Errorf("所有 %d 个章节处理均失败: %s", len(sections), strings.Join(failedChunks, ", "))
+	}
+
+	if len(failedChunks) > 0 {
+		log.Printf("[AI OPTIMIZE] chunked partial: %d rules from successful sections, %d/%d sections failed: %v",
+			len(merged), len(failedChunks), len(sections), failedChunks)
+	} else {
+		log.Printf("[AI OPTIMIZE] chunked success: %d rules from %d sections", len(merged), len(sections))
+	}
+	return &OptimizeResult{Violations: merged, Heuristic: heuristicUsed}, nil
 }
 
 func truncate(s string, n int) string {
@@ -574,9 +1051,33 @@ func truncate(s string, n int) string {
 	return s[:n] + "...(truncated)"
 }
 
-// buildRuleOptimizerPrompt constructs the prompt for AI rule optimization
-func buildRuleOptimizerPrompt(mdContent string, docName string) string {
-	return fmt.Sprintf(`从以下规则文档中提取结构化的代码质量检查规则。
+// buildRuleOptimizerPrompt constructs the prompt for AI rule optimization.
+//
+// v6 (2026-07-23) — major prompt rewrite for non-standard documents:
+//   - Previous prompt assumed the input was a well-structured rule document
+//     with clear rule definitions. For arbitrary MD content (blog posts, READMEs,
+//     code examples, free-form notes), the AI would correctly identify the
+//     lack of "rules" and return an empty violations array — which the user
+//     saw as "AI 没识别到规则".
+//   - New prompt is explicitly **directive**: always extract something. The AI
+//     is told to derive rules from prose, code examples with bad/good labels,
+//     bullet lists, section headings, or even vague topic descriptions.
+//   - Hard cap removed: "至少 5 条, 最多 30 条" — guarantees non-empty output
+//     even for the most minimal documents.
+func buildRuleOptimizerPrompt(mdContent string, docName string, truncated, isChunk bool) string {
+	notes := ""
+	if isChunk {
+		notes += "\n**注意**: 这是大文档的某个章节,**只提取本章节内的规则**。\n"
+	}
+	if truncated {
+		notes += "\n**注意**: 文档已超出长度限制被截断,**只解析文档中实际可见的部分**。\n"
+	}
+	// 用变量而不是裸的三反引号 —— Go 原始字符串内不能含反引号，否则编译失败
+	triTick := "```"
+	return fmt.Sprintf(`你的任务: 从以下 Markdown 文档中**智能识别**所有可能的代码质量检查规则。
+
+**关键原则: 无论文档格式如何,你都必须输出规则(violations 数组不能为空)。**
+即使文档不是标准的规则清单,你也要从内容中**总结**出规则。%s
 
 文档: %s
 
@@ -585,56 +1086,112 @@ func buildRuleOptimizerPrompt(mdContent string, docName string) string {
 %s
 """
 
-输出一个 JSON 对象。只输出 JSON,不要 markdown 代码块,不要任何额外文字:
+---
 
+**支持的输入格式** (你必须能处理以下所有情况):
+
+1. **正式规则列表** (例: "## 1.1 禁止使用 var" 或 "### 规则 1: 使用 const")
+   → 直接提取为一条规则
+
+2. **段落描述** (例: "我们建议使用 const 而不是 var,因为 const 有块级作用域...")
+   → 总结为规则"使用 const 优于 var" + 描述为什么
+
+3. **代码示例 + 注释** (例: 用 %sjs ... %s 包裹代码块,内含 // bad 和 // good 标记)
+   → 提取为规则"避免使用 var,推荐 const/let" + pattern 匹配 \bvar\b
+
+4. **项目符号列表** (例: "- 避免使用 eval()\n- 函数命名使用驼峰\n- ...")
+   → 每个项目一条规则
+
+5. **带标题的章节** (例: "## 性能优化\n我们应该避免不必要的 re-render...")
+   → 提取该章节的核心原则作为规则
+
+6. **模糊主题** (例: "JavaScript 编码规范" 没有具体内容)
+   → 基于该主题的通用最佳实践生成 5-10 条规则(如"避免全局变量"等)
+
+---
+
+**输出要求** (必须严格遵守):
+
+1. **只输出 JSON,不要任何额外文字** (不要 markdown 代码块,不要解释)
+2. **至少输出 5 条规则, 最多 30 条**
+3. **如果文档没有明确规则**, 基于文档主题生成通用规则,**绝对不要返回空数组**
+4. **每条规则必须包含**: ruleId, ruleName, severity, message, suggestion, pattern
+
+**JSON 结构**:
 {
   "violations": [
     {
       "ruleId": "CUSTOM-001",
-      "ruleName": "规则的标题（必须使用文档中原本的标题）",
+      "ruleName": "使用 const 优于 var 声明常量",
       "line": 0,
       "severity": "warning",
-      "message": "清晰地描述这条规则检查什么",
-      "suggestion": "如何修复违规",
+      "message": "应使用 const 声明不会被重新赋值的变量,var 没有块级作用域且会提升",
+      "suggestion": "将 var 替换为 const: const x = 1",
       "confidence": 0.9,
-      "code": "违反此规则的代码示例",
-      "pattern": "用于快速定位违规代码的正则表达式"
+      "code": "var x = 1;",
+      "pattern": "\\bvar\\s+\\w+\\s*="
     }
   ]
 }
 
-重要说明:
-- 每个 violation 对应文档中的一条规则
-- ruleId 格式: "CUSTOM-001", "CUSTOM-002", ... (从 001 开始)
-- severity: "error" 用于 bug/安全, "warning" 用于风格, "info" 用于提示
+**字段说明**:
+- **ruleId**: 格式 "CUSTOM-001", "CUSTOM-002", ... 从 001 开始
+- **ruleName**: 保持文档原语言;中文文档用中文,英文用英文。如果原文档无明确标题,根据内容生成
+- **severity**: "error" 用于 bug/安全/漏洞, "warning" 用于风格/最佳实践, "info" 用于提示/建议
+- **message**: 清晰描述这条规则检查什么,开发者一眼能明白
+- **suggestion**: 如何修复违规,最好附正确做法的代码示例
+- **pattern**: **JavaScript 兼容的 REGEX**,匹配违规代码(不是正确代码)
+  - 使用 \b 单词边界
+  - 避免 lookbehind (?<=...)、lookahead (?=...)、反向引用、\p{...}
+  - 命名规范类规则匹配错误命名 (如 snake_case 用于 camelCase 规则)
+  - 如果实在无法精确匹配,使用 \b 匹配关键字
+- **code**: 违规代码示例,太长可省略
 
-- **关键 - ruleName 字段命名规范**:
-  - **必须使用文档中该规则原本的标题**（保持原文语言,中文规则就用中文标题,英文规则就用英文标题）
-  - **不要翻译**、**不要简化**、**不要用英文 kebab-case 替代**
-  - 例如文档写的是 "1.1 方法定义必须使用 const 箭头函数",ruleName 应该是 "1.1 方法定义必须使用 const 箭头函数" 或 "方法定义必须使用 const 箭头函数"
-  - 如果文档是中文的,ruleName、message、suggestion、code 注释都必须用中文
-  - 如果文档是英文的,则用英文
+**最后强调**:
+- 绝对不要返回空 violations 数组
+- 文档即使很短或很模糊,也要基于内容生成 5 条以上规则
+- 严格返回有效 JSON,不要截断
+`, notes, docName, mdContent, triTick, triTick)
+}
 
-- **关键 - message 字段**:
-  - 用中文(如果文档是中文)清晰描述规则内容
-  - 描述应该让开发者一眼明白问题是什么
+// buildForcedRulePrompt is a much simpler, more directive prompt used when the
+// primary prompt returns zero rules. It drops the "if applicable" nuance and
+// explicitly orders the model to synthesize rules from whatever text it sees.
+func buildForcedRulePrompt(mdContent string, docName string) string {
+	return fmt.Sprintf(`仔细阅读下面的 Markdown 文档，把它总结成代码质量检查规则。
 
-- **关键 - suggestion 字段**:
-  - 用中文给出具体的修复建议
-  - 最好附带正确做法的代码示例
+文档名称: %s
 
-- **关键 - pattern 字段** (正则):
-  - 必须为每条规则生成 JavaScript 兼容的 REGEX 模式
-  - pattern 用于快速预筛违规代码
-  - 应该匹配违规代码,不是正确代码
-  - 对于命名规范类规则,匹配错误的命名(如 snake_case 用于 camelCase 规则)
-  - 对于风格规则,匹配具体的反模式标记(如 "function \w+\s*\(" 用于 "禁止 function 声明" 规则)
-  - 使用 \b 单词边界,正确转义特殊字符
-  - 如果无法生成精确 pattern,提供一个宽松的 pattern 匹配相关代码区域(宁可过度匹配也不要漏掉)
+内容:
+"""
+%s
+"""
 
-- "code" 字段可选,如果示例太长可以省略
-- 必须返回有效、完整的 JSON。不要截断输出。如果需要,减少规则数量或缩短描述。
-- 不要用 markdown 代码块包裹输出。
+要求:
+1. 无论文档格式如何，必须输出 JSON。
+2. violations 数组不能为空，至少 5 条，最多 20 条。
+3. 如果文档有明确规则，直接提取；如果没有，根据文档主题、段落、代码示例、项目符号自己总结规则。
+4. 每条规则包含: ruleId, ruleName, severity, message, suggestion, pattern。
+5. severity 只能是 "error"/"warning"/"info"。
+6. pattern 是 JavaScript 兼容正则，匹配可能被违反的代码，简单即可（如 \bvar\b）。
+7. 只输出 JSON，不要 markdown 代码块，不要解释。
+
+示例输出:
+{
+  "violations": [
+    {
+      "ruleId": "CUSTOM-001",
+      "ruleName": "避免使用 var 声明变量",
+      "line": 0,
+      "severity": "warning",
+      "message": "var 声明会提升且没有块级作用域，容易引发作用域问题",
+      "suggestion": "使用 const 或 let 替代 var",
+      "confidence": 0.8,
+      "code": "var x = 1;",
+      "pattern": "\\bvar\\s+\\w+\\s*="
+    }
+  ]
+}
 `, docName, mdContent)
 }
 
@@ -791,12 +1348,20 @@ func (s *Service) callAPI(req chatRequest) (string, error) {
 
 // callAPIWithContext is callAPI with context support for timeout/cancellation.
 //
-// Retry policy (v2 — 2026-07-22):
-//   - Network errors: retry up to 2 times (2s / 4s backoff)
-//   - 429 Too Many Requests: retry up to 2 times, respect Retry-After header
-//   - 502/503/504 (gateway/timeout): retry up to 2 times (transient)
-//   - 500 Internal Server Error: DO NOT retry (provider is broken, not busy)
-//   - 400/401/403/404: DO NOT retry (client error)
+// Retry policy (v5 — 2026-07-23):
+//   - Network errors (Do, dial, TLS): retry up to 2 times (2s / 4s backoff).
+//     These are usually transient — retrying is worth it.
+//   - Read errors (response body read): retry up to 2 times. But after 3
+//     consecutive read errors, the final error message tells the user to
+//     switch to a faster AI model — read errors mean the AI provider
+//     accepted the request but is too slow to stream the response back.
+//   - 429 Too Many Requests: retry up to 2 times, respect Retry-After header.
+//   - 502/503/504 (gateway/timeout): retry up to 2 times (transient).
+//   - 500 Internal Server Error: DO NOT retry (provider is broken, not busy).
+//   - 400/401/403/404: DO NOT retry (client error).
+//
+// Each attempt is timed and logged. If every attempt's read takes ~30s
+// (the old http.Client.Timeout value), the user is running a stale binary.
 //
 // Circuit breaker:
 //   - After 3 consecutive failures, the circuit opens for 30s
@@ -821,8 +1386,13 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 	maxRetries := 2
 	backoffs := []time.Duration{2 * time.Second, 4 * time.Second}
 
+	// 用于检测"AI provider 持续慢"模式：所有重试都是 read error
+	consecutiveReadErrors := 0
+
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
+		attemptStart := time.Now()
+
 		httpReq, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(data))
 		if err != nil {
 			return "", fmt.Errorf("create request: %w", err)
@@ -830,13 +1400,15 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Authorization", "Bearer "+s.config.APIKey)
 
+		log.Printf("[AI] attempt %d/%d start: model=%s endpoint=%s", attempt+1, maxRetries+1, s.config.Model, endpoint)
 		resp, err := s.client.Do(httpReq)
 		if err != nil {
 			lastErr = fmt.Errorf("API request failed: %w", err)
 			s.recordFailure()
 			if attempt < maxRetries {
 				wait := backoffs[attempt]
-				log.Printf("[AI] request error (attempt %d/%d), retrying in %v: %v", attempt+1, maxRetries+1, wait, err)
+				log.Printf("[AI] request error (attempt %d/%d, took %v), retrying in %v: %v",
+					attempt+1, maxRetries+1, time.Since(attemptStart), wait, err)
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
@@ -849,12 +1421,20 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		readDur := time.Since(attemptStart)
 		if err != nil {
 			lastErr = fmt.Errorf("read response: %w", err)
 			s.recordFailure()
+			consecutiveReadErrors++
 			if attempt < maxRetries {
 				wait := backoffs[attempt]
-				log.Printf("[AI] read error (attempt %d/%d), retrying in %v", attempt+1, maxRetries+1, wait)
+				log.Printf("[AI] read error (attempt %d/%d, read took %v), retrying in %v: %v",
+					attempt+1, maxRetries+1, readDur, wait, err)
+				// 旧的 http.Client.Timeout: 30s 二进制会出现 read 耗时正好 30s 的现象
+				// 提示用户重新编译
+				if readDur > 25*time.Second && readDur < 35*time.Second {
+					log.Printf("[AI] 提示：每次 read 都恰好 ~30s 失败，说明你跑的是旧二进制。请 `go build` 重新编译后端。")
+				}
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
@@ -862,8 +1442,15 @@ func (s *Service) callAPIWithContext(ctx context.Context, req chatRequest) (stri
 				}
 				continue
 			}
+			// 3 次都是 read error：AI provider 持续太慢，提示用户换更快的模型
+			if consecutiveReadErrors >= 3 {
+				return "", fmt.Errorf("read response: %w（连续 %d 次读取响应都失败，AI provider 响应过慢；建议：1) 换用更快的模型 2) 换用其他 AI 提供商 3) 减少 MD 文档大小）",
+					err, consecutiveReadErrors)
+			}
 			return "", lastErr
 		}
+		// 成功读到 body — 重置连续 read error 计数
+		consecutiveReadErrors = 0
 
 		// ---- Status-based routing ----
 
@@ -1200,6 +1787,34 @@ func extractViolationsFallback(raw string) []AIViolation {
 		objStart = objStart + objEnd + 1 + next
 	}
 	return violations
+}
+
+// fallbackKeywordPattern is the last-resort pattern when both the AI output
+// and inferPattern come up empty. It scans ruleName/message for a meaningful
+// identifier (e.g. "console.log", "dangerouslySetInnerHTML", "v-html") and
+// returns a permissive word-boundary regex around it.
+func fallbackKeywordPattern(ruleName, message string) string {
+	combined := ruleName + " " + message
+	combined = strings.TrimSpace(combined)
+	if combined == "" {
+		return ""
+	}
+
+	// 1) 优先从 message 里抽取形如 identifier.xxx 或 symbol(...) 的代码模式
+	codeLike := regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+|\b[A-Za-z_][A-Za-z0-9_]*\s*\(`)
+	if m := codeLike.FindString(combined); m != "" {
+		escaped := regexp.QuoteMeta(strings.TrimSpace(m))
+		return `\b` + escaped
+	}
+
+	// 2) 抽 message 里第一个看起来像代码 token 的连续字符（驼峰、kebab、含数字/字母/下划线）
+	tokens := regexp.MustCompile(`[A-Za-z][A-Za-z0-9_-]{2,}`)
+	if m := tokens.FindString(combined); m != "" {
+		escaped := regexp.QuoteMeta(m)
+		return `\b` + escaped
+	}
+
+	return ""
 }
 
 // buildAnalysisPrompt constructs the prompt for AI code analysis

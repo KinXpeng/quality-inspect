@@ -7,15 +7,20 @@ import type {
 
 const BASE_URL = '/api'
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(path: string, options?: RequestInit & { signal?: AbortSignal }): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...options,
+  }).catch(err => {
+    // 用户主动取消 → 抛出可识别的 CancelError，让上层能区分取消 vs 故障
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new CancelError('已取消')
+    }
+    throw err
   })
   if (!res.ok) {
     let text = ''
     try {
-      // 优先尝试解析 JSON 错误（后端可能返回 {error: "..."}）
       const json = await res.clone().json()
       if (json && json.error) {
         text = json.error
@@ -23,16 +28,22 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
         text = JSON.stringify(json)
       }
     } catch {
-      // 不是 JSON，读取纯文本
       text = await res.text()
     }
-    // 如果 body 为空，给个默认提示
     if (!text || text.trim() === '') {
       text = '服务器未返回详细错误信息，请检查后端日志'
     }
     throw new Error(`API ${res.status}: ${text}`)
   }
   return res.json()
+}
+
+/** CancelError is thrown when the user aborts a fetch via AbortController. */
+export class CancelError extends Error {
+  constructor(msg: string) {
+    super(msg)
+    this.name = 'CancelError'
+  }
 }
 
 // ---- 扫描 ----
@@ -53,12 +64,12 @@ export async function getBuiltinRules(): Promise<CheckRule[]> {
   return request('/rules/builtin')
 }
 
-export async function parseMdRules(params: ParseMdRulesRequest): Promise<ParseMdRulesResponse> {
-  return request('/rules/parse-md', { method: 'POST', body: JSON.stringify(params) })
+export async function parseMdRules(params: ParseMdRulesRequest, signal?: AbortSignal): Promise<ParseMdRulesResponse> {
+  return request('/rules/parse-md', { method: 'POST', body: JSON.stringify(params), signal })
 }
 
-export async function optimizeMdRules(params: ParseMdRulesRequest): Promise<ParseMdRulesResponse> {
-  return request('/rules/optimize-md', { method: 'POST', body: JSON.stringify(params) })
+export async function optimizeMdRules(params: ParseMdRulesRequest, signal?: AbortSignal): Promise<ParseMdRulesResponse> {
+  return request('/rules/optimize-md', { method: 'POST', body: JSON.stringify(params), signal })
 }
 
 // 获取后端存储的所有自定义规则

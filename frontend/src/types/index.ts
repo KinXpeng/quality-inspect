@@ -210,6 +210,7 @@ export interface ParseMdRulesResponse {
   success: boolean
   rules: CheckRule[]
   errors: string[]
+  heuristic?: boolean // true if rules were generated locally because AI returned nothing usable
 }
 
 // ---- 历史记录 ----

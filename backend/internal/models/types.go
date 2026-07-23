@@ -253,9 +253,10 @@ type ParseMdRulesRequest struct {
 
 // ParseMdRulesResponse MD 规则解析响应
 type ParseMdRulesResponse struct {
-	Success bool        `json:"success"`
-	Rules   []CheckRule `json:"rules"`
-	Errors  []string    `json:"errors"`
+	Success   bool        `json:"success"`
+	Rules     []CheckRule `json:"rules"`
+	Errors    []string    `json:"errors"`
+	Heuristic bool        `json:"heuristic"` // true if rules were generated locally because AI returned nothing usable
 }
 
 // ---- AI 配置 ----

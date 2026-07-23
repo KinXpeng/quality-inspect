@@ -105,15 +105,15 @@ export default function RulesPage() {
         ))}
       </div>
 
-      {/* Tab content */}
-      {activeTab === 'builtin' && (
+      {/* Tab content — always render to preserve upload state across tab switches */}
+      <div className={clsx(activeTab === 'builtin' ? '' : 'hidden')}>
         <BuiltinRulesTab
           rules={builtinRules}
           search={search}
           onToggle={toggleRule}
         />
-      )}
-      {activeTab === 'custom-md' && (
+      </div>
+      <div className={clsx(activeTab === 'custom-md' ? '' : 'hidden')}>
         <CustomMdTab
           rules={customRules}
           documents={ruleDocuments}
@@ -122,14 +122,14 @@ export default function RulesPage() {
           onAddMdRules={addMdRules}
           onDeleteRule={deleteCustomRule}
         />
-      )}
-      {activeTab === 'profiles' && (
+      </div>
+      <div className={clsx(activeTab === 'profiles' ? '' : 'hidden')}>
         <ProfilesTab
           profiles={profiles}
           onSave={saveProfile}
           onDelete={deleteProfile}
         />
-      )}
+      </div>
     </div>
   )
 }
@@ -248,10 +248,27 @@ function CustomMdTab({
   onDeleteRule: (id: string) => Promise<void>
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const abortRef = useRef<AbortController | null>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadingAI, setUploadingAI] = useState(false)
   const [error, setError] = useState('')
   const [useAI, setUseAI] = useState(false)
+  // AI 上传耗时（秒）
+  const [elapsed, setElapsed] = useState(0)
+  // 待回退文件
+  const [pendingFile, setPendingFile] = useState<{ name: string; content: string } | null>(null)
+  // 文件大小提示: > 50KB 提示截断, > 5MB 拒绝
+  const [sizeNotice, setSizeNotice] = useState('')
+  // 上传成功后短暂显示 green 提示
+  const [success, setSuccess] = useState('')
+
+  // 计时器
+  useEffect(() => {
+    if (!uploading) { setElapsed(0); return }
+    const start = Date.now()
+    const id = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 500)
+    return () => clearInterval(id)
+  }, [uploading])
 
   const filtered = rules.filter(r =>
     !search ||
@@ -262,15 +279,57 @@ function CustomMdTab({
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
-    const isAI = useAI
+    await runUpload(file, useAI)
+  }
+
+  const cancelUpload = () => {
+    abortRef.current?.abort()
+  }
+
+  const runUpload = async (file: File, ai: boolean) => {
+    // 文档大小检查: 最大 5 MB
+    const kb = file.size / 1024
+    if (kb > 5120) {
+      setError(`文件过大 (${(kb / 1024).toFixed(1)} MB)，单次上传限制为 5 MB。请将文档拆分后分批上传。`)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
+
+    const content = await file.text()
+    const chars = content.length
+    const mb = chars / (1024 * 1024)
+
+    // AI 单次处理上限 1MB (1,000,000 字符)。超过此值后端会按 ##/### 章节自动拆分并行处理
+    const singleCallLimit = 1_000_000
+    const willChunk = ai && chars > singleCallLimit
+
+    if (ai) {
+      if (willChunk) {
+        setSizeNotice(
+          `文档大小 ${mb.toFixed(2)} MB (${chars.toLocaleString()} 字符)，已超过 1 MB — AI 将按 ##/### 章节自动拆分并行处理。`
+        )
+      } else {
+        setSizeNotice(`文档大小 ${mb.toFixed(2)} MB (${chars.toLocaleString()} 字符)，AI 整体解析。`)
+      }
+    } else {
+      setSizeNotice(`文档大小 ${mb.toFixed(2)} MB (${chars.toLocaleString()} 字符)。`)
+    }
+
+    setPendingFile({ name: file.name, content })
+
+    // 创建新的 AbortController 用于本次请求
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
+
     setUploading(true)
-    setUploadingAI(isAI)
+    setUploadingAI(ai)
     setError('')
+    setSuccess('')
+
     try {
-      const content = await file.text()
-      const resp = isAI
-        ? await api.optimizeMdRules({ content, name: file.name })
-        : await api.parseMdRules({ content, name: file.name })
+      const resp = ai
+        ? await api.optimizeMdRules({ content, name: file.name }, ctrl.signal)
+        : await api.parseMdRules({ content, name: file.name }, ctrl.signal)
       if (resp.success && resp.rules.length > 0) {
         const doc: RuleDocument = {
           id: `doc-${Date.now()}`,
@@ -281,16 +340,42 @@ function CustomMdTab({
           version: 1,
         }
         onAddMdRules(resp.rules, doc)
+        setPendingFile(null)
+        if (resp.heuristic) {
+          setSuccess(`已根据文档内容生成 ${resp.rules.length} 条通用规则（AI 未能精确识别，建议点击规则手动完善）`)
+        } else {
+          setSuccess(
+            willChunk
+              ? `成功提取 ${resp.rules.length} 条规则（来自多个章节的合并结果）`
+              : `成功提取 ${resp.rules.length} 条规则`
+          )
+        }
+        setTimeout(() => setSuccess(''), 4000)
+      } else if (resp.success && resp.rules.length === 0) {
+        setError(resp.errors?.join('; ') || 'AI 未从该文档中识别出可提取的规则')
       } else {
-        setError(resp.errors.join('; ') || '未能解析出任何规则')
+        setError(resp.errors?.join('; ') || '未能解析出任何规则')
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : (isAI ? 'AI 优化失败' : '上传解析失败'))
+      if (err instanceof api.CancelError) {
+        setError('已取消上传')
+        return
+      }
+      const msg = err instanceof Error ? err.message : (ai ? 'AI 优化失败' : '上传解析失败')
+      setError(msg)
     } finally {
       setUploading(false)
       setUploadingAI(false)
+      abortRef.current = null
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
+  }
+
+  const fallbackToParse = async () => {
+    if (!pendingFile) return
+    const blob = new File([pendingFile.content], pendingFile.name, { type: 'text/markdown' })
+    setError('')
+    await runUpload(blob, false)
   }
 
   return (
@@ -301,8 +386,8 @@ function CustomMdTab({
           <div>
             <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-100">上传 MD 规则文档</h3>
             <p className="text-xs text-surface-400 mt-1 dark:text-surface-500">
-              支持 Markdown 格式的规则文档
-              {useAI ? '，AI 将智能优化为标准化检测规则' : '，系统将自动解析为可执行的检测规则'}
+              支持 Markdown 格式的规则文档，最大 5 MB
+              {useAI ? ' — AI 智能优化，大于 1 MB 自动按章节分块处理' : ' — 系统将自动解析为可执行的检测规则'}
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -320,6 +405,7 @@ function CustomMdTab({
                 checked={useAI}
                 onChange={e => setUseAI(e.target.checked)}
                 className="sr-only"
+                disabled={uploading}
               />
               <Sparkles size={12} className={useAI ? 'animate-pulse-soft' : ''} />
               <span className="whitespace-nowrap">AI 优化规则</span>
@@ -337,22 +423,85 @@ function CustomMdTab({
               className={clsx(
                 'btn',
                 useAI
-                  ? 'bg-purple-600 text-white hover:bg-purple-700'
-                  : 'bg-brand-600 text-white hover:bg-brand-700'
+                  ? 'bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-60'
+                  : 'bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-60'
               )}
             >
               {uploading ? (
-                uploadingAI
-                  ? <><Loader2 size={16} className="animate-spin" /> AI 优化中…</>
-                  : <><Loader2 size={16} className="animate-spin" /> 解析中…</>
+                <span className="flex items-center gap-2">
+                  <Loader2 size={16} className="animate-spin" />
+                  {uploadingAI ? `AI 优化中 (${elapsed}s)` : `解析中 (${elapsed}s)`}
+                </span>
               ) : (
                 <><Upload size={16} /> {useAI ? 'AI 上传并优化' : '上传规则文档'}</>
               )}
             </button>
           </div>
         </div>
+
+        {/* 上传中的状态面板 — 显示文件大小、耗时、进度动画、取消按钮 */}
+        {uploading && (
+          <div className="mt-4 p-4 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-700/50">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-sm font-semibold text-purple-800 dark:text-purple-300">
+                {uploadingAI ? '正在通过 AI 分析规则文档...' : '正在解析规则文档...'}
+              </span>
+              <button
+                onClick={cancelUpload}
+                className="text-xs px-3 py-1 rounded-full bg-red-100 text-red-700 hover:bg-red-200 transition-colors font-medium dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50"
+              >
+                <X size={14} className="inline mr-1" />
+                取消
+              </button>
+            </div>
+            {/* 进度动画条 */}
+            <div className="h-1.5 rounded-full bg-purple-200 dark:bg-purple-800/50 mb-3 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-purple-500 to-purple-700 animate-pulse"
+                style={{
+                  width: `${Math.min(elapsed * 2, 95)}%`,
+                  transition: 'width 0.5s ease'
+                }}
+              />
+            </div>
+            {/* 信息行 */}
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-purple-700 dark:text-purple-400">
+              <span className="flex items-center gap-1">
+                <Loader2 size={10} className="animate-spin" />
+                已耗时 {elapsed} 秒
+              </span>
+              {sizeNotice && <span>· {sizeNotice}</span>}
+            </div>
+          </div>
+        )}
+
+        {/* 成功提示 */}
+        {success && (
+          <div className="mt-3 text-sm text-green-600 dark:text-green-400 font-medium flex items-center gap-1.5 animate-fade-in">
+            <Check size={14} /> {success}
+          </div>
+        )}
+
+        {/* 文件大小提示 — 非上传中时显示当前选中文件信息 */}
+        {sizeNotice && !uploading && !success && !error && (
+          <div className="mt-3 text-xs text-surface-400 dark:text-surface-500 flex items-center gap-1.5">
+            <FileText size={12} />
+            <span>{sizeNotice}</span>
+          </div>
+        )}
+
+        {/* 错误 */}
         {error && (
-          <div className="mt-3 text-sm text-red-600 break-all">{error}</div>
+          <div className="mt-3 text-sm text-red-600 dark:text-red-400 break-all space-y-2">
+            <div>{error}</div>
+            {/* AI 失败时一键回退到普通解析 */}
+            {!uploading && pendingFile && error !== '已取消上传' && (
+              <button onClick={fallbackToParse} className="btn btn-sm btn-secondary">
+                <Upload size={14} />
+                回退到普通解析（不需要 AI）
+              </button>
+            )}
+          </div>
         )}
       </div>
 
