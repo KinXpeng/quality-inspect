@@ -263,12 +263,13 @@ type ParseMdRulesResponse struct {
 
 // AIConfig AI 模型配置
 type AIConfig struct {
-	Provider   string `json:"provider"`              // openai | deepseek | glm | custom
-	Endpoint   string `json:"endpoint"`              // 基础 URL（如 https://api.deepseek.com）或完整 URL
-	APIKey     string `json:"apiKey"`
-	Model      string `json:"model"`                 // 模型名
-	Enabled    bool   `json:"enabled"`
-	UseFullPath bool  `json:"useFullPath,omitempty"` // endpoint 是否是完整 URL（含 /v1/chat/completions 或 /v1/messages 等）
+	Provider     string `json:"provider"`                // openai | deepseek | glm | custom
+	Endpoint     string `json:"endpoint"`                // 基础 URL（如 https://api.deepseek.com）或完整 URL
+	APIKey       string `json:"apiKey"`
+	Model        string `json:"model"`                   // 模型名
+	Enabled      bool   `json:"enabled"`
+	UseFullPath  bool   `json:"useFullPath,omitempty"`   // endpoint 是否是完整 URL（含 /v1/chat/completions 或 /v1/messages 等）
+	MaxDeepFiles int    `json:"maxDeepFiles,omitempty"`  // AI 深度审查最多处理的文件数，默认 40
 }
 
 // ---- 历史记录 ----

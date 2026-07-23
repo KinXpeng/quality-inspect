@@ -903,9 +903,9 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		// 将全部文件路径 + 全部规则定义发给 AI，由 AI 根据规则语义
 		// 智能选出最需要深度分析的文件。不再依赖正则匹配。
 		// ============================================================
-		maxDeepFiles := 30
-		if len(applicableRules) > 20 {
-			maxDeepFiles = 40 // 规则多时多分析一些文件
+		maxDeepFiles := aiCfg.MaxDeepFiles
+		if maxDeepFiles <= 0 {
+			maxDeepFiles = 40 // 兜底默认值
 		}
 		if len(fileList.Files) < maxDeepFiles {
 			maxDeepFiles = len(fileList.Files)

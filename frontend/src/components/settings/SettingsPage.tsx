@@ -60,6 +60,7 @@ export default function SettingsPage() {
     model: '',
     enabled: false,
     useFullPath: false,
+    maxDeepFiles: 40,
   })
   const [loading, setLoading] = useState(false)
   const [testResult, setTestResult] = useState<'idle' | 'testing' | 'success' | 'error'>('idle')
@@ -110,6 +111,7 @@ export default function SettingsPage() {
             apiKey: savedCfg.apiKey || '',
             useFullPath: savedCfg.useFullPath || false,
             enabled: savedCfg.enabled || false,
+            maxDeepFiles: savedCfg.maxDeepFiles || 40,
           }))
         } else {
           // 没有任何已配置的供应商，使用默认值
@@ -160,6 +162,7 @@ export default function SettingsPage() {
           apiKey: saved.apiKey, // 脱敏 key，但能区分是否配过
           useFullPath: saved.useFullPath || false,
           enabled: saved.enabled || false,
+          maxDeepFiles: saved.maxDeepFiles || 40,
         })
       } else {
         // 该供应商从未配置过 → 使用预设默认值，清空 key
@@ -171,6 +174,7 @@ export default function SettingsPage() {
           apiKey: '',
           useFullPath: false,
           enabled: false,
+          maxDeepFiles: 40,
         })
       }
     } catch {
@@ -183,6 +187,7 @@ export default function SettingsPage() {
         apiKey: '',
         useFullPath: false,
         enabled: false,
+        maxDeepFiles: 40,
       })
     }
     setSaved(false)
@@ -206,6 +211,7 @@ export default function SettingsPage() {
       apiKey: '',
       useFullPath: false,
       enabled: false,
+      maxDeepFiles: 40,
     })
     setAllProviderIds([...allProviderIds, name])
     setNewProviderName('')
@@ -519,6 +525,27 @@ export default function SettingsPage() {
           <p className="text-[10px] text-surface-400 mt-1 dark:text-surface-500">
             API Key 存储在服务器本地，不会外传
           </p>
+        </div>
+
+        {/* 审查文件数量 */}
+        <div className="flex items-center justify-between py-2 border-t border-surface-100 dark:border-surface-800">
+          <div>
+            <div className="text-sm font-medium text-surface-700 dark:text-surface-300">AI 审查文件数量上限</div>
+            <div className="text-xs text-surface-400 dark:text-surface-500">每次扫描 AI 深度审查的最多文件数（1-500）</div>
+          </div>
+          <input
+            type="number"
+            min={1}
+            max={500}
+            value={config.maxDeepFiles ?? 40}
+            onChange={e => {
+              const v = parseInt(e.target.value, 10)
+              if (!isNaN(v) && v >= 1) {
+                setConfig(p => ({ ...p, maxDeepFiles: Math.min(v, 500) }))
+              }
+            }}
+            className="input w-20 text-center text-sm font-mono"
+          />
         </div>
 
         {/* 启用开关 */}

@@ -126,7 +126,8 @@ func (s *Store) migrate() error {
 			api_key       TEXT NOT NULL DEFAULT '',
 			model         TEXT NOT NULL DEFAULT '',
 			use_full_path INTEGER NOT NULL DEFAULT 0,
-			enabled       INTEGER NOT NULL DEFAULT 0
+			enabled       INTEGER NOT NULL DEFAULT 0,
+			max_deep_files INTEGER NOT NULL DEFAULT 40
 		)`,
 	}
 	for _, q := range migrations {
@@ -134,6 +135,12 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration %q: %w", q, err)
 		}
 	}
+
+	// 追加迁移：为已有的 ai_provider_configs 表补充 max_deep_files 列
+	if err := s.migrateProviderConfigSchema(); err != nil {
+		return fmt.Errorf("migrate provider_config schema: %w", err)
+	}
+
 	// Keep default disabled: for existing DBs that already have DEFAULT 1,
 	// this ensures all newly inserted rules also default to disabled.
 	// (SQLite doesn't support ALTER TABLE ... ALTER COLUMN SET DEFAULT)
@@ -348,6 +355,8 @@ func (s *Store) GetAIConfig() (*models.AIConfig, error) {
 			cfg.UseFullPath = strings.ToLower(v) == "true"
 		case "enabled":
 			cfg.Enabled = strings.ToLower(v) == "true"
+		case "max_deep_files":
+			fmt.Sscanf(v, "%d", &cfg.MaxDeepFiles)
 		}
 	}
 	if !hasKeys {
@@ -379,12 +388,13 @@ func (s *Store) SaveAIConfig(cfg models.AIConfig) error {
 	defer stmt.Close()
 
 	pairs := map[string]string{
-		"provider":      cfg.Provider,
-		"api_key":       cfg.APIKey,
-		"endpoint":      cfg.Endpoint,
-		"model":         cfg.Model,
-		"use_full_path": fmt.Sprintf("%t", cfg.UseFullPath),
-		"enabled":       fmt.Sprintf("%t", cfg.Enabled),
+		"provider":       cfg.Provider,
+		"api_key":        cfg.APIKey,
+		"endpoint":       cfg.Endpoint,
+		"model":          cfg.Model,
+		"use_full_path":  fmt.Sprintf("%t", cfg.UseFullPath),
+		"enabled":        fmt.Sprintf("%t", cfg.Enabled),
+		"max_deep_files": fmt.Sprintf("%d", cfg.MaxDeepFiles),
 	}
 	for k, v := range pairs {
 		if _, err := stmt.Exec(k, v); err != nil {
@@ -395,6 +405,37 @@ func (s *Store) SaveAIConfig(cfg models.AIConfig) error {
 }
 
 // ----- Per-Provider AI Config -----
+
+// migrateProviderConfigSchema adds the max_deep_files column if it doesn't exist
+// (safe idempotent migration for databases created before this column was added).
+func (s *Store) migrateProviderConfigSchema() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Check if column already exists
+	rows, err := s.db.Query(`PRAGMA table_info(ai_provider_configs)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			continue
+		}
+		if name == "max_deep_files" {
+			return nil // already exists
+		}
+	}
+
+	// Add column with default 40
+	_, err = s.db.Exec(`ALTER TABLE ai_provider_configs ADD COLUMN max_deep_files INTEGER NOT NULL DEFAULT 40`)
+	return err
+}
 
 // MigrateLegacyAIConfig copies data from the old ai_config key-value table
 // into ai_provider_configs (one-off, idempotent). Only runs when
@@ -431,9 +472,9 @@ func (s *Store) MigrateLegacyAIConfig() error {
 		enabled = 1
 	}
 	_, err = s.db.Exec(`INSERT OR REPLACE INTO ai_provider_configs
-		(provider, endpoint, api_key, model, use_full_path, enabled)
-		VALUES (?,?,?,?,?,?)`,
-		cfg.Provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, enabled)
+		(provider, endpoint, api_key, model, use_full_path, enabled, max_deep_files)
+		VALUES (?,?,?,?,?,?,?)`,
+		cfg.Provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, enabled, 40)
 	return err
 }
 
@@ -466,6 +507,8 @@ func (s *Store) getAIConfigLocked() (*models.AIConfig, error) {
 			cfg.UseFullPath = strings.ToLower(v) == "true"
 		case "enabled":
 			cfg.Enabled = strings.ToLower(v) == "true"
+		case "max_deep_files":
+			fmt.Sscanf(v, "%d", &cfg.MaxDeepFiles)
 		}
 	}
 	if !hasKeys {
@@ -480,12 +523,12 @@ func (s *Store) GetProviderConfig(provider string) (*models.AIConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	row := s.db.QueryRow(`SELECT endpoint, api_key, model, use_full_path, enabled
+	row := s.db.QueryRow(`SELECT endpoint, api_key, model, use_full_path, enabled, max_deep_files
 		FROM ai_provider_configs WHERE provider=?`, provider)
 
 	cfg := &models.AIConfig{Provider: provider}
 	var useFullPath, enabled int
-	err := row.Scan(&cfg.Endpoint, &cfg.APIKey, &cfg.Model, &useFullPath, &enabled)
+	err := row.Scan(&cfg.Endpoint, &cfg.APIKey, &cfg.Model, &useFullPath, &enabled, &cfg.MaxDeepFiles)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -512,9 +555,9 @@ func (s *Store) SaveProviderConfig(provider string, cfg models.AIConfig) error {
 	}
 
 	_, err := s.db.Exec(`INSERT OR REPLACE INTO ai_provider_configs
-		(provider, endpoint, api_key, model, use_full_path, enabled)
-		VALUES (?,?,?,?,?,?)`,
-		provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, enabled)
+		(provider, endpoint, api_key, model, use_full_path, enabled, max_deep_files)
+		VALUES (?,?,?,?,?,?,?)`,
+		provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, enabled, cfg.MaxDeepFiles)
 	return err
 }
 
@@ -535,7 +578,7 @@ func (s *Store) GetAllProviderConfigs() (map[string]*models.AIConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled
+	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled, max_deep_files
 		FROM ai_provider_configs`)
 	if err != nil {
 		return nil, err
@@ -547,7 +590,7 @@ func (s *Store) GetAllProviderConfigs() (map[string]*models.AIConfig, error) {
 		cfg := &models.AIConfig{}
 		var useFullPath, enabled int
 		if err := rows.Scan(&cfg.Provider, &cfg.Endpoint, &cfg.APIKey, &cfg.Model,
-			&useFullPath, &enabled); err != nil {
+			&useFullPath, &enabled, &cfg.MaxDeepFiles); err != nil {
 			continue
 		}
 		cfg.UseFullPath = useFullPath != 0
@@ -573,7 +616,7 @@ func (s *Store) GetAnyValidProviderConfig() (*models.AIConfig, error) {
 	defer s.mu.RUnlock()
 
 	// enabled DESC 让 enabled=1 的供应商排在最前，再按 provider 名字典序
-	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled
+	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled, max_deep_files
 		FROM ai_provider_configs
 		WHERE api_key != '' AND endpoint != ''
 		ORDER BY enabled DESC, provider LIMIT 1`)
@@ -589,7 +632,7 @@ func (s *Store) GetAnyValidProviderConfig() (*models.AIConfig, error) {
 	cfg := &models.AIConfig{}
 	var useFullPath, enabled int
 	if err := rows.Scan(&cfg.Provider, &cfg.Endpoint, &cfg.APIKey, &cfg.Model,
-		&useFullPath, &enabled); err != nil {
+		&useFullPath, &enabled, &cfg.MaxDeepFiles); err != nil {
 		return nil, err
 	}
 	cfg.UseFullPath = useFullPath != 0
