@@ -7,7 +7,7 @@ declare global {
       readFile: (filePath: string) => Promise<string>
       getFilesInDir: (dirPath: string) => Promise<string[]>
       getAppVersion: () => Promise<string>
-      getPlatform: string
+      getPlatform: () => string
       // 后端端口查询（端口可能因 9527 被占用而被自动切换）
       getBackendPort: () => Promise<number>
       onBackendPortChanged: (callback: (port: number) => void) => () => void

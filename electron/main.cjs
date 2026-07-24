@@ -244,6 +244,9 @@ function createWindow() {
 		minWidth: 1024,
 		minHeight: 680,
 		title: 'QCheck - 代码质量检测',
+		// macOS: 显示原生红绿灯按钮（close/minimize/zoom）
+		// Windows/Linux: 无效果，使用完全自定义的窗口控制按钮
+		titleBarStyle: 'hidden',
 		// 应用窗口图标 —— 使用项目自定义 logo
 		...(iconPath ? { icon: iconPath } : {}),
 		// frame: false 隐藏系统原生标题栏，由前端自定义标题栏替代

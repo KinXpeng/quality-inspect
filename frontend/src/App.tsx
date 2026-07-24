@@ -40,6 +40,7 @@ function Banner() {
 
 function TitleBar() {
   const [maximized, setMaximized] = useState(false)
+  const [isMac, setIsMac] = useState(false)
 
   // 检测 Electron 环境：只有 frame: false 模式下才显示自定义标题栏
   const api = (typeof window !== 'undefined' ? (window as any).electronAPI : null) as {
@@ -48,9 +49,16 @@ function TitleBar() {
     closeWindow?: () => void
     isMaximized?: () => Promise<boolean>
     onMaximizedChanged?: (cb: (v: boolean) => void) => () => void
+    getPlatform?: () => string
   } | null
 
   const inElectron = !!(api?.minimizeWindow)
+
+  useEffect(() => {
+    if (api?.getPlatform) {
+      setIsMac(api.getPlatform() === 'darwin')
+    }
+  }, [])
 
   useEffect(() => {
     if (!api?.isMaximized) return
@@ -69,6 +77,30 @@ function TitleBar() {
   // 非 Electron 环境不显示
   if (!inElectron) return null
 
+  // ============================================================
+  // macOS 布局：原生红绿灯按钮在左，标题居中，无自定义按钮
+  // （红绿灯由 Electron titleBarStyle: 'hidden' 提供）
+  // ============================================================
+  if (isMac) {
+    return (
+      <div
+        className="flex items-center justify-center h-10 flex-shrink-0 select-none
+          bg-surface-50 dark:bg-surface-950"
+        style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+      >
+        <span
+          className="text-[13px] font-semibold text-surface-600 dark:text-surface-400 tracking-tight pointer-events-none"
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
+          QCheck
+        </span>
+      </div>
+    )
+  }
+
+  // ============================================================
+  // Windows 布局：标题在左，自定义窗口控制按钮在右
+  // ============================================================
   const btnBase = 'h-full w-12 flex items-center justify-center transition-colors outline-none focus:outline-none focus-visible:ring-0 focus-visible:ring-offset-0'
   const btnHover = 'hover:bg-surface-200 dark:hover:bg-surface-700'
   const btnCloseHover = 'hover:bg-red-600 hover:text-white dark:hover:bg-red-600'
