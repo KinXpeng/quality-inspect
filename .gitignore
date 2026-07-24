@@ -41,6 +41,10 @@ scan-history/
 # Build artifact directories
 backend/bin/
 
+# === Generated icon files (auto-generated from logo.png during build) ===
+frontend/src/assets/images/logo.ico
+frontend/src/assets/images/logo.icns
+
 # === Tracked files (explicitly NOT ignored) ===
 # 空 schema 模板 — 包含数据库表结构但无任何用户数据，可以提交到 git
 # 供其他开发者 clone 时直接获得预初始化的数据库结构

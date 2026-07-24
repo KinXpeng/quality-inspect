@@ -12,10 +12,11 @@
     "build:backend": "cd backend && C:/Users/57809/.workbuddy/binaries/go/versions/1.22.6/go/bin/go build -o ../dist-backend/qcheck-server.exe .",
     "build:backend:mac": "cd backend && cross-env GOOS=darwin GOARCH=amd64 C:/Users/57809/.workbuddy/binaries/go/versions/1.22.6/go/bin/go build -o ../dist-backend/qcheck-server .",
     "build": "npm run build:frontend && npm run build:backend",
-      "prebuild:win": "node scripts/clean-before-build.js",
-    "build:win": "npm run build && npx electron-builder --win",
+    "generate:icons": "node scripts/generate-icons.js",
+    "prebuild:win": "node scripts/clean-before-build.js",
+    "build:win": "npm run build && npm run generate:icons && npx electron-builder --win",
     "prebuild:mac": "node scripts/clean-before-build.js",
-    "build:mac": "npm run build:frontend && npm run build:backend:mac && npx electron-builder --mac",
+    "build:mac": "npm run build:frontend && npm run build:backend:mac && npm run generate:icons && npx electron-builder --mac",
     "electron:dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"wait-on http://localhost:5173 && npx electron .\"",
     "electron:prod": "npm run build && npx electron .",
     "preview": "npm run dev"
@@ -25,6 +26,8 @@
     "cross-env": "^10.1.0",
     "electron": "^31.7.7",
     "electron-builder": "^24.13.3",
+    "sharp": "^0.35.3",
+    "to-ico": "^1.1.5",
     "wait-on": "^7.2.0"
   },
   "build": {
