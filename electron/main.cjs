@@ -265,7 +265,8 @@ function createWindow() {
 	mainWindow.on('unmaximize', sendMaximizedState)
 
 	if (isDev) {
-		mainWindow.loadURL('http://localhost:5173')
+		const frontendPort = process.env.FRONTEND_PORT || '5173'
+		mainWindow.loadURL(`http://localhost:${frontendPort}`)
 		mainWindow.webContents.openDevTools({ mode: 'detach' })
 	} else {
 		// 使用后端实际启动的端口（可能是 9527 也可能是因占用而 fallback 的端口）
