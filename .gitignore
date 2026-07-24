@@ -19,6 +19,9 @@ Thumbs.db
 *.swp
 *.swo
 
+# === npm 本地配置（CI 环境不需要，只用于本地加速 Electron 下载） ===
+.npmrc
+
 # === Vite dev server cache ===
 frontend/vite.config.ts.timestamp-*.mjs
 

@@ -58,14 +58,13 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
-      # CI 环境不需要中文镜像，用 npm install 重新解析包地址
-      # （lockfile 中 resolved URL 可能指向 npmmirror，npm ci 会直接使用这些 URL 导致失败）
-      - name: Remove Chinese mirrors for CI
+      # 清除可能存在的中文镜像配置（.npmrc 不会被 git 追踪，CI 环境走默认源）
+      - name: Ensure clean npm config
         run: rm -f .npmrc
         shell: bash
 
       - name: Install root dependencies
-        run: npm install
+        run: npm ci
 
       # ---- Go (纯 Go SQLite，无需 CGO) ----
       - name: Setup Go
@@ -76,7 +75,7 @@ jobs:
 
       # ---- Frontend ----
       - name: Install frontend dependencies
-        run: cd frontend && npm install
+        run: cd frontend && npm ci
 
       - name: Build frontend
         run: cd frontend && npx tsc -b && npx vite build
