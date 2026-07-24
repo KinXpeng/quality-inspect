@@ -16,7 +16,7 @@
     "prebuild:win": "node scripts/clean-before-build.js",
     "build:win": "npm run build && npm run generate:icons && npx electron-builder --win",
     "prebuild:mac": "node scripts/clean-before-build.js",
-    "build:mac": "npm run build:frontend && npm run build:backend:mac && npm run generate:icons && npx electron-builder --mac",
+    "build:mac": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm run build:frontend && npm run build:backend:mac && npm run generate:icons && npx electron-builder --mac",
     "electron:dev": "concurrently --kill-others-on-fail \"npm run dev:backend\" \"npm run dev:frontend\" \"node scripts/dev-electron.js\"",
     "electron:prod": "npm run build && npx electron .",
     "preview": "npm run dev"
