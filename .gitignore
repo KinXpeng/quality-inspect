@@ -12,6 +12,7 @@ frontend/node_modules/
 Thumbs.db
 
 # === IDE / dev tools ===
+.codefree/
 .workbuddy/
 .idea/
 .vscode/

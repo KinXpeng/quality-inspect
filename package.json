@@ -1,7 +1,7 @@
 {
   "name": "qcheck",
   "version": "1.0.0",
-  "description": "QCheck - 代码质量检测客户端",
+  "description": "QCheck - Code Quality Inspector",
   "author": "QCheck Team",
   "main": "electron/main.cjs",
   "scripts": {
@@ -12,8 +12,9 @@
     "build:backend": "cd backend && C:/Users/57809/.workbuddy/binaries/go/versions/1.22.6/go/bin/go build -o ../dist-backend/qcheck-server.exe .",
     "build:backend:mac": "cd backend && cross-env GOOS=darwin GOARCH=amd64 C:/Users/57809/.workbuddy/binaries/go/versions/1.22.6/go/bin/go build -o ../dist-backend/qcheck-server .",
     "build": "npm run build:frontend && npm run build:backend",
-    "generate-icons": "node scripts/generate-icons.js",
+      "prebuild:win": "node scripts/clean-before-build.js",
     "build:win": "npm run build && npx electron-builder --win",
+    "prebuild:mac": "node scripts/clean-before-build.js",
     "build:mac": "npm run build:frontend && npm run build:backend:mac && npx electron-builder --mac",
     "electron:dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"wait-on http://localhost:5173 && npx electron .\"",
     "electron:prod": "npm run build && npx electron .",
@@ -24,7 +25,6 @@
     "cross-env": "^10.1.0",
     "electron": "^31.7.7",
     "electron-builder": "^24.13.3",
-    "png-to-ico": "^2.1.1",
     "wait-on": "^7.2.0"
   },
   "build": {
