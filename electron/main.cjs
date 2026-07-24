@@ -192,7 +192,6 @@ function waitForBackend(maxAttempts = 60) {
 
 function resolveIconPath() {
 	// 开发环境：从源码目录读取 logo
-	// 生产环境：从打包资源目录读取（extraResources 已单独打包 logo.png）
 	if (isDev) {
 		return path.join(
 			__dirname,
@@ -204,8 +203,15 @@ function resolveIconPath() {
 			'logo.png'
 		)
 	}
-	// 生产环境：extraResources 中配置了 "from": "...logo.png", "to": "logo.png"
-	// 所以 logo.png 会被打包到 resourcesPath/logo.png
+	// 生产环境：extraResources 已将 logo.png 和 logo.ico 打包到 resources/ 目录
+	// Windows 上必须用 .ico 任务栏/窗口图标才能正常显示，PNG 会导致空白图标
+	if (process.platform === 'win32') {
+		const icoPath = path.join(process.resourcesPath, 'logo.ico')
+		try {
+			if (fs.existsSync(icoPath)) return icoPath
+		} catch (_) { /* ignore */ }
+	}
+	// macOS / Linux：使用 PNG 图标
 	const candidates = [
 		path.join(process.resourcesPath, 'logo.png'),
 		path.join(process.resourcesPath, 'dist', 'logo.png')

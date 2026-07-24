@@ -59,6 +59,10 @@
       {
         "from": "frontend/src/assets/images/logo.png",
         "to": "logo.png"
+      },
+      {
+        "from": "frontend/src/assets/images/logo.ico",
+        "to": "logo.ico"
       }
     ],
     "mac": {
