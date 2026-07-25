@@ -2,6 +2,8 @@ module quality-inspect
 
 go 1.23.0
 
+toolchain go1.23.7
+
 require modernc.org/sqlite v1.18.2
 
 require (

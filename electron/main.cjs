@@ -19,12 +19,8 @@ function readPortFile() {
 	const candidates = []
 	try {
 		if (process.resourcesPath) {
-			candidates.push(
-				path.join(process.resourcesPath, 'backend', '.backend-port')
-			)
-			candidates.push(
-				path.join(path.dirname(process.execPath), '.backend-port')
-			)
+			candidates.push(path.join(process.resourcesPath, 'backend', '.backend-port'))
+			candidates.push(path.join(path.dirname(process.execPath), '.backend-port'))
 		}
 	} catch (_) {
 		/* ignore */
@@ -54,18 +50,9 @@ function startBackend() {
 	let backendPath, frontendDir
 
 	if (isDev) {
-		backendPath = path.join(
-			__dirname,
-			'..',
-			'dist-backend',
-			isWin ? 'qcheck-server.exe' : 'qcheck-server'
-		)
+		backendPath = path.join(__dirname, '..', 'dist-backend', isWin ? 'qcheck-server.exe' : 'qcheck-server')
 	} else {
-		backendPath = path.join(
-			process.resourcesPath,
-			'backend',
-			isWin ? 'qcheck-server.exe' : 'qcheck-server'
-		)
+		backendPath = path.join(process.resourcesPath, 'backend', isWin ? 'qcheck-server.exe' : 'qcheck-server')
 		// 生产模式下前端 dist 在同级目录
 		frontendDir = path.join(process.resourcesPath, 'dist')
 	}
@@ -130,10 +117,7 @@ function startBackend() {
 		backendProcess.on('close', code => {
 			console.log('[QCheck] Backend exited with code:', code)
 			if (code !== 0 && code !== null) {
-				dialog.showErrorBox(
-					'后端异常退出',
-					`后端进程退出码：${code}\n请查看终端日志（[Backend]）定位原因。`
-				)
+				dialog.showErrorBox('后端异常退出', `后端进程退出码：${code}\n请查看终端日志（[Backend]）定位原因。`)
 			}
 		})
 	} catch (e) {
@@ -159,19 +143,16 @@ function waitForBackend(maxAttempts = 60) {
 			// 每次都从端口文件读取最新端口（后端可能因占用而切换）
 			const port = readPortFile() || actualBackendPort
 			actualBackendPort = port
-			const req = http.get(
-				`http://127.0.0.1:${port}/api/rules/builtin`,
-				res => {
-					if (res.statusCode === 200) {
-						console.log(`[QCheck] Backend is ready on port ${port}`)
-						resolve()
-					} else if (attempts < maxAttempts) {
-						setTimeout(check, 500)
-					} else {
-						reject(new Error(`Backend responded with ${res.statusCode}`))
-					}
+			const req = http.get(`http://127.0.0.1:${port}/api/rules/builtin`, res => {
+				if (res.statusCode === 200) {
+					console.log(`[QCheck] Backend is ready on port ${port}`)
+					resolve()
+				} else if (attempts < maxAttempts) {
+					setTimeout(check, 500)
+				} else {
+					reject(new Error(`Backend responded with ${res.statusCode}`))
 				}
-			)
+			})
 			req.on('error', () => {
 				if (attempts < maxAttempts) {
 					setTimeout(check, 500)
@@ -193,15 +174,7 @@ function waitForBackend(maxAttempts = 60) {
 function resolveIconPath() {
 	// 开发环境：从源码目录读取 logo
 	if (isDev) {
-		return path.join(
-			__dirname,
-			'..',
-			'frontend',
-			'src',
-			'assets',
-			'images',
-			'logo.png'
-		)
+		return path.join(__dirname, '..', 'frontend', 'src', 'assets', 'images', 'logo.png')
 	}
 	// 生产环境：extraResources 已将 logo.png 和 logo.ico 打包到 resources/ 目录
 	// Windows 上必须用 .ico 任务栏/窗口图标才能正常显示，PNG 会导致空白图标
@@ -209,13 +182,12 @@ function resolveIconPath() {
 		const icoPath = path.join(process.resourcesPath, 'logo.ico')
 		try {
 			if (fs.existsSync(icoPath)) return icoPath
-		} catch (_) { /* ignore */ }
+		} catch (_) {
+			/* ignore */
+		}
 	}
 	// macOS / Linux：使用 PNG 图标
-	const candidates = [
-		path.join(process.resourcesPath, 'logo.png'),
-		path.join(process.resourcesPath, 'dist', 'logo.png')
-	]
+	const candidates = [path.join(process.resourcesPath, 'logo.png'), path.join(process.resourcesPath, 'dist', 'logo.png')]
 	for (const p of candidates) {
 		try {
 			if (fs.existsSync(p)) return p
@@ -229,21 +201,18 @@ function resolveIconPath() {
 /** 通知渲染进程当前窗口最大化状态 */
 function sendMaximizedState() {
 	if (mainWindow && !mainWindow.isDestroyed()) {
-		mainWindow.webContents.send(
-			'window-maximized-changed',
-			mainWindow.isMaximized()
-		)
+		mainWindow.webContents.send('window-maximized-changed', mainWindow.isMaximized())
 	}
 }
 
 function createWindow() {
 	const iconPath = resolveIconPath()
 	mainWindow = new BrowserWindow({
-		width: 1400,
-		height: 900,
+		width: 1200,
+		height: 700,
 		minWidth: 1024,
 		minHeight: 680,
-		title: 'QCheck - 代码质量检测',
+		title: 'Quality Inspect - 代码质量检测',
 		// macOS: 显示原生红绿灯按钮（close/minimize/zoom）
 		// Windows/Linux: 无效果，使用完全自定义的窗口控制按钮
 		titleBarStyle: 'hidden',
