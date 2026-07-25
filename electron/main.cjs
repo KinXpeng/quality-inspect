@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron')
+const { app, BrowserWindow, shell, ipcMain, dialog, screen } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const { spawn } = require('child_process')
@@ -228,6 +228,12 @@ function createWindow() {
 		},
 		autoHideMenuBar: true
 	})
+
+	// 在工作区（排除菜单栏和 Dock）内居中
+	const workArea = screen.getPrimaryDisplay().workArea
+	const x = Math.round(workArea.x + (workArea.width - 1200) / 2)
+	const y = Math.round(workArea.y + (workArea.height - 700) / 2)
+	mainWindow.setPosition(x, y)
 
 	// 窗口最大化/还原状态变化时通知渲染进程
 	mainWindow.on('maximize', sendMaximizedState)
