@@ -112,7 +112,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             <img
               src={logoUrl}
               alt="QI Logo"
-              className="w-8 h-8 rounded-lg object-contain flex-shrink-0"
+              className="w-8 h-8 object-contain flex-shrink-0"
               draggable={false}
             />
             {sidebarOpen && (
