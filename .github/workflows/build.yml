@@ -57,6 +57,7 @@ jobs:
         with:
           node-version: '20'
           cache: 'npm'
+          cache-dependency-path: 'package-lock.json'
 
       # 清除可能存在的中文镜像配置（.npmrc 不会被 git 追踪，CI 环境走默认源）
       - name: Ensure clean npm config
@@ -66,14 +67,6 @@ jobs:
       - name: Install root dependencies
         run: npm ci
 
-      # ---- Go (纯 Go SQLite，无需 CGO) ----
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-          cache-dependency-path: backend/go.sum
-
-      # ---- Frontend ----
       - name: Install frontend dependencies
         run: cd frontend && npm ci
 
@@ -81,12 +74,24 @@ jobs:
         run: cd frontend && npx tsc -b && npx vite build
 
       # ---- Go Backend ----
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache-dependency-path: backend/go.sum
+
+      # 预下载 Go 依赖，加速缓存命中
+      - name: Download Go modules
+        run: cd backend && go mod download
+        env:
+          CGO_ENABLED: 0
+
       # Go 在 Windows 上自动追加 .exe 后缀，与 electron/main.cjs 一致
       - name: Build Go backend (${{ matrix.goarch }})
         run: |
           mkdir -p dist-backend
           cd backend
-          go build -o ../dist-backend/quality-inspect-server .
+          go build -o ../dist-backend/qcheck-server .
         env:
           CGO_ENABLED: 0
           GOOS: ${{ matrix.goos }}

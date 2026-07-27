@@ -2,13 +2,15 @@
 /**
  * 打包前自动从 logo.png 生成 logo.ico 和 logo.icns。
  *
+ * 使用纯 JS 库 jimp（零原生依赖），在所有平台（macOS / Windows / Linux）均可运行。
+ *
  * - logo.ico: 含 16/32/48/64/96/128/256 共 7 种尺寸，Windows 上各场景清晰
  * - logo.icns: macOS 图标容器，含 32/64/128/256/512/1024 共 6 种 PNG 条目
  *
  * 用法：node scripts/generate-icons.js
  */
 
-const sharp = require('sharp');
+const { Jimp, ResizeStrategy } = require('jimp');
 const toIco = require('to-ico');
 const fs = require('fs');
 const path = require('path');
@@ -19,6 +21,30 @@ const SOURCE = path.join(IMAGES_DIR, 'logo.png');
 const ICO_OUT = path.join(IMAGES_DIR, 'logo.ico');
 const ICNS_OUT = path.join(IMAGES_DIR, 'logo.icns');
 
+/**
+ * 将图片 resize 到目标尺寸，保持宽高比并居中（类似 sharp 的 fit: 'contain'）。
+ * 透明背景 + 居中放置，确保非正方形原图也能正确处理。
+ */
+async function resizeContain(src, targetSize) {
+  const image = await Jimp.read(src);
+  const w = image.bitmap.width;
+  const h = image.bitmap.height;
+  const scale = Math.min(targetSize / w, targetSize / h);
+  const newW = Math.max(1, Math.round(w * scale));
+  const newH = Math.max(1, Math.round(h * scale));
+
+  const resized = await image.clone().resize({ w: newW, h: newH, mode: ResizeStrategy.BILINEAR });
+
+  // 全透明背景
+  const blank = Buffer.alloc(targetSize * targetSize * 4, 0);
+  const canvas = await Jimp.fromBitmap({ data: blank, width: targetSize, height: targetSize });
+
+  const x = Math.round((targetSize - newW) / 2);
+  const y = Math.round((targetSize - newH) / 2);
+  canvas.composite(resized, x, y);
+  return canvas.getBuffer('image/png');
+}
+
 // ================================================================
 // 生成 .ico（多尺寸 Windows 图标）
 // ================================================================
@@ -28,9 +54,7 @@ async function generateIco() {
   console.log('[generate-icons] Creating .ico with sizes:', sizes.join(', '));
 
   const pngBuffers = await Promise.all(
-    sizes.map((size) =>
-      sharp(SOURCE).resize(size, size, { fit: 'contain' }).png().toBuffer()
-    )
+    sizes.map((size) => resizeContain(SOURCE, size))
   );
 
   const icoBuffer = await toIco(pngBuffers);
@@ -69,10 +93,7 @@ async function generateIcns() {
   // 生成所有尺寸的 PNG
   const entries = await Promise.all(
     ICNS_ENTRIES.map(async ({ type, size }) => {
-      const data = await sharp(SOURCE)
-        .resize(size, size, { fit: 'contain' })
-        .png()
-        .toBuffer();
+      const data = await resizeContain(SOURCE, size);
       return { type, data };
     })
   );
