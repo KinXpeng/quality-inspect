@@ -3,7 +3,8 @@
 @tailwind utilities;
 
 /* ============================================
-   QI Code Inspector — Design System
+   QI Code Inspector — Design System v2
+   Neo-Terminal · Tech-forward · Clean & Refined
    Light + Dark Mode
    ============================================ */
 
@@ -19,13 +20,14 @@
   body {
     @apply bg-surface-50 text-surface-800;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    letter-spacing: 0.01em;
   }
 
   .dark body {
     @apply bg-surface-950 text-surface-100;
   }
 
-  /* 主题切换过渡 —— 只对关键属性启用，避免性能问题 */
+  /* 主题切换过渡 */
   .theme-transition,
   .theme-transition *,
   .theme-transition *::before,
@@ -50,7 +52,6 @@
   .dark ::-webkit-scrollbar-thumb { @apply bg-surface-700; }
   .dark ::-webkit-scrollbar-thumb:hover { @apply bg-surface-600; }
 
-  /* 焦点可见性 */
   :focus-visible {
     @apply outline-none ring-2 ring-brand-400 ring-offset-2 ring-offset-white;
   }
@@ -60,47 +61,53 @@
 }
 
 @layer components {
-  /* === Buttons === */
+  /* ============================================================
+     Buttons — 精炼的科技感按钮体系
+     ============================================================ */
   .btn {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg
-           text-sm font-medium whitespace-nowrap flex-shrink-0 transition-all duration-150
+           text-sm font-medium whitespace-nowrap flex-shrink-0
+           transition-all duration-200 ease-out
            focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400
            focus-visible:ring-offset-2 focus-visible:ring-offset-white
            disabled:opacity-40 disabled:cursor-not-allowed
-           active:scale-[0.98];
+           active:scale-[0.97];
+    letter-spacing: 0.01em;
   }
   .dark .btn {
     @apply focus-visible:ring-offset-surface-950;
   }
 
   .btn-primary {
-    @apply btn bg-brand-600 text-white
-           hover:bg-brand-700 hover:shadow-md
+    @apply btn bg-brand-600 text-white shadow-sm shadow-brand-500/20
+           hover:bg-brand-700 hover:shadow-md hover:shadow-brand-500/25
            active:bg-brand-800;
   }
   .dark .btn-primary {
-    @apply hover:shadow-glow-brand;
+    @apply shadow-brand-500/10 hover:shadow-glow-brand;
   }
 
   .btn-secondary {
     @apply btn bg-white text-surface-700
            border border-surface-200
-           hover:bg-surface-50 hover:border-surface-300 hover:text-surface-900;
+           hover:bg-surface-50 hover:border-surface-300 hover:text-surface-900
+           hover:shadow-sm;
   }
   .dark .btn-secondary {
-    @apply bg-surface-800 text-surface-200 border-surface-700
+    @apply bg-surface-800/80 text-surface-200 border-surface-700
            hover:bg-surface-700 hover:border-surface-600 hover:text-surface-100;
   }
 
   .btn-danger {
-    @apply btn bg-danger-600 text-white hover:bg-danger-700;
+    @apply btn bg-danger-600 text-white shadow-sm shadow-red-500/20
+           hover:bg-danger-700;
   }
 
   .btn-ghost {
-    @apply btn text-surface-500 hover:bg-surface-100 hover:text-surface-800;
+    @apply btn text-surface-500 hover:bg-surface-100/80 hover:text-surface-800;
   }
   .dark .btn-ghost {
-    @apply text-surface-400 hover:bg-surface-800 hover:text-surface-200;
+    @apply text-surface-400 hover:bg-surface-800/80 hover:text-surface-200;
   }
 
   .btn-outline-brand {
@@ -113,91 +120,130 @@
   }
 
   .btn-sm { @apply px-3 py-1.5 text-xs rounded-md; }
-  .btn-lg { @apply px-6 py-3 text-base; }
+  .btn-lg { @apply px-6 py-3 text-base rounded-xl; }
 
-  /* === Cards === */
+  /* ============================================================
+     Cards — 带微上边线，更锐利的卡片系统
+     ============================================================ */
   .card {
-    @apply bg-white rounded-xl border border-surface-200 shadow-card;
+    @apply bg-white rounded-xl border border-surface-200/80
+           shadow-[0_1px_2px_0_rgb(0_0_0_/_0.03),0_1px_3px_-1px_rgb(0_0_0_/_0.04)];
+    position: relative;
   }
+  .card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 16px;
+    right: 16px;
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgb(79 107 255 / 0.12),
+      transparent
+    );
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.4;
+    transition: opacity 0.3s ease;
+  }
+  .card:hover::before { opacity: 0.8; }
+
   .dark .card {
-    @apply bg-surface-900 border-surface-800 shadow-card-dark;
+    @apply bg-surface-900 border-surface-800/80;
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.2);
+  }
+  .dark .card::before {
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgb(110 143 255 / 0.15),
+      transparent
+    );
   }
 
   .card-interactive {
-    @apply card hover:shadow-card-hover hover:border-surface-300 hover:-translate-y-0.5
-           transition-all duration-200 cursor-pointer;
+    @apply card
+           hover:shadow-[0_4px_16px_-4px_rgb(0_0_0_/_0.08),0_2px_4px_-2px_rgb(0_0_0_/_0.04)]
+           hover:-translate-y-0.5 hover:border-surface-300
+           transition-all duration-200 ease-out cursor-pointer;
   }
   .dark .card-interactive {
-    @apply hover:border-surface-700;
+    @apply hover:border-surface-700
+           hover:shadow-[0_4px_16px_-4px_rgb(0_0_0_/_0.3)];
   }
 
   .card-flat {
-    @apply bg-surface-50 rounded-xl border border-surface-200;
+    @apply bg-surface-50 rounded-xl border border-surface-200/60;
   }
   .dark .card-flat {
-    @apply bg-surface-900 border-surface-800;
+    @apply bg-surface-900 border-surface-800/60;
   }
 
-  /* 玻璃拟态卡片 */
+  /* 玻璃拟态 */
   .card-glass {
-    @apply bg-white/70 backdrop-blur-md rounded-xl border border-white/50 shadow-card;
+    @apply bg-white/60 backdrop-blur-xl rounded-xl border border-white/40
+           shadow-[0_4px_24px_-8px_rgb(0_0_0_/_0.06)];
   }
   .dark .card-glass {
-    @apply bg-surface-900/70 border-surface-800/50;
+    @apply bg-surface-900/60 border-surface-800/40;
   }
 
-  /* === Inputs === */
+  /* ============================================================
+     Inputs — 更精准的输入框
+     ============================================================ */
   .input {
     @apply w-full px-3.5 py-2.5 rounded-lg
            bg-white border border-surface-200
            text-sm text-surface-800 placeholder:text-surface-400
-           transition-all duration-150
+           transition-all duration-150 ease-out
            focus:outline-none focus:border-brand-400
-           focus:ring-4 focus:ring-brand-50
+           focus:ring-[3px] focus:ring-brand-100
            disabled:bg-surface-50 disabled:text-surface-400;
   }
   .dark .input {
     @apply bg-surface-900 border-surface-800 text-surface-200
            placeholder:text-surface-500
-           focus:border-brand-500 focus:ring-brand-900/40
+           focus:border-brand-500 focus:ring-brand-900/50
            disabled:bg-surface-800 disabled:text-surface-500;
   }
 
-  /* === Badges === */
+  /* ============================================================
+     Badges — 更精致的徽章
+     ============================================================ */
   .badge {
     @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full
-           text-[11px] font-semibold leading-none tracking-wide uppercase;
+           text-[11px] font-semibold leading-none tracking-wide;
+    letter-spacing: 0.02em;
   }
-  .badge-error   { @apply badge bg-red-50 text-red-700; }
-  .dark .badge-error   { @apply bg-red-900/30 text-red-400; }
-  .badge-warning { @apply badge bg-amber-50 text-amber-700; }
-  .dark .badge-warning { @apply bg-amber-900/30 text-amber-400; }
-  .badge-info    { @apply badge bg-blue-50 text-blue-700; }
-  .dark .badge-info    { @apply bg-blue-900/30 text-blue-400; }
-  .badge-hint    { @apply badge bg-surface-100 text-surface-500; }
-  .dark .badge-hint    { @apply bg-surface-800 text-surface-400; }
-  .badge-success { @apply badge bg-accent-50 text-accent-700; }
-  .dark .badge-success { @apply bg-accent-900/30 text-accent-400; }
-  .badge-brand   { @apply badge bg-brand-50 text-brand-700; }
-  .dark .badge-brand   { @apply bg-brand-900/30 text-brand-400; }
+  .badge-error   { @apply badge bg-red-50 text-red-700 border border-red-100/60 dark:bg-red-900/30 dark:text-red-400 dark:border-red-700/40; }
+  .badge-warning { @apply badge bg-amber-50 text-amber-700 border border-amber-100/60 dark:bg-amber-900/30 dark:text-amber-400 dark:border-amber-700/40; }
+  .badge-info    { @apply badge bg-blue-50 text-blue-700 border border-blue-100/60 dark:bg-blue-900/30 dark:text-blue-400 dark:border-blue-700/40; }
+  .badge-hint    { @apply badge bg-surface-100 text-surface-500 border border-surface-200/60 dark:bg-surface-800 dark:text-surface-400 dark:border-surface-700/40; }
+  .badge-success { @apply badge bg-accent-50 text-accent-700 border border-accent-100/60 dark:bg-accent-900/30 dark:text-accent-400 dark:border-accent-700/40; }
+  .badge-brand   { @apply badge bg-brand-50 text-brand-700 border border-brand-100/60 dark:bg-brand-900/30 dark:text-brand-400 dark:border-brand-700/40; }
 
-  /* === Tabs === */
+  /* ============================================================
+     Tabs / Segments
+     ============================================================ */
   .tab {
-    @apply px-3 py-2 text-sm font-medium rounded-md transition-colors
+    @apply px-3 py-2 text-sm font-medium rounded-md transition-all duration-150
            text-surface-500 hover:text-surface-800 hover:bg-surface-100;
   }
   .dark .tab {
     @apply text-surface-400 hover:text-surface-200 hover:bg-surface-800;
   }
-  .tab-active { @apply bg-brand-50 text-brand-700; }
-  .dark .tab-active { @apply bg-brand-900/30 text-brand-400; }
+  .tab-active {
+    @apply bg-white text-brand-700 shadow-sm border border-surface-200/60
+           dark:bg-surface-700 dark:text-brand-400 dark:border-surface-600/40;
+  }
 
-  /* 分段控制器样式（用于主题切换三态） */
   .segment {
-    @apply inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-surface-100;
+    @apply inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-surface-100/80;
   }
   .dark .segment {
-    @apply bg-surface-800;
+    @apply bg-surface-800/80;
   }
   .segment-item {
     @apply px-2.5 py-1 rounded-md text-xs font-medium transition-all duration-150
@@ -207,65 +253,15 @@
     @apply text-surface-400 hover:text-surface-200;
   }
   .segment-item-active {
-    @apply bg-white text-surface-900 shadow-xs;
+    @apply bg-white text-surface-900 shadow-sm;
   }
   .dark .segment-item-active {
     @apply bg-surface-700 text-surface-100;
   }
 
-  /* === Dividers === */
-  .divider {
-    @apply flex items-center gap-3;
-  }
-  .divider::before, .divider::after {
-    content: '';
-    @apply flex-1 border-t border-surface-200;
-  }
-  .dark .divider::before,
-  .dark .divider::after { @apply border-surface-800; }
-
-  /* === Empty State === */
-  .empty-state {
-    @apply flex flex-col items-center justify-center py-16 px-6 text-center;
-  }
-  .empty-state-icon {
-    @apply w-16 h-16 rounded-2xl flex items-center justify-center mb-4
-           bg-surface-100 text-surface-400;
-  }
-  .dark .empty-state-icon {
-    @apply bg-surface-800 text-surface-500;
-  }
-  .empty-state-title {
-    @apply text-base font-semibold text-surface-700 mb-1;
-  }
-  .dark .empty-state-title {
-    @apply text-surface-300;
-  }
-  .empty-state-desc {
-    @apply text-sm text-surface-500 max-w-sm;
-  }
-  .dark .empty-state-desc {
-    @apply text-surface-400;
-  }
-
-  /* === Skeleton === */
-  .skeleton {
-    @apply rounded-md bg-surface-200 relative overflow-hidden;
-  }
-  .dark .skeleton {
-    @apply bg-surface-800;
-  }
-  .skeleton::after {
-    content: '';
-    @apply absolute inset-0 -translate-x-full;
-    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.6), transparent);
-    animation: shimmer 1.8s linear infinite;
-  }
-  .dark .skeleton::after {
-    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.05), transparent);
-  }
-
-  /* === Page Header === */
+  /* ============================================================
+     Page Header
+     ============================================================ */
   .page-header {
     @apply flex items-start justify-between gap-4 mb-6;
   }
@@ -282,18 +278,26 @@
     @apply text-surface-400;
   }
 
-  /* === Stat Card === */
+  /* ============================================================
+     Stat Card — 带渐变底纹的统计卡
+     ============================================================ */
   .stat-card {
     @apply card p-5 flex flex-col gap-1;
+    background: linear-gradient(180deg, rgb(250 251 252 / 0.6) 0%, white 100%);
+  }
+  .dark .stat-card {
+    background: linear-gradient(180deg, rgb(42 48 58 / 0.4) 0%, rgb(22 25 31) 100%);
   }
   .stat-card-label {
     @apply text-xs font-medium text-surface-500 uppercase tracking-wider;
+    letter-spacing: 0.06em;
   }
   .dark .stat-card-label {
     @apply text-surface-400;
   }
   .stat-card-value {
     @apply text-2xl font-bold text-surface-900 tabular-nums;
+    letter-spacing: -0.01em;
   }
   .dark .stat-card-value {
     @apply text-surface-100;
@@ -305,12 +309,73 @@
     @apply text-surface-400;
   }
 
-  /* === Section Title === */
+  /* ============================================================
+     Section Title
+     ============================================================ */
   .section-title {
     @apply text-sm font-semibold text-surface-700 mb-3;
   }
   .dark .section-title {
     @apply text-surface-300;
+  }
+
+  /* ============================================================
+     Dividers
+     ============================================================ */
+  .divider {
+    @apply flex items-center gap-3;
+  }
+  .divider::before, .divider::after {
+    content: '';
+    @apply flex-1 border-t border-surface-200/70;
+  }
+  .dark .divider::before,
+  .dark .divider::after { @apply border-surface-800/70; }
+
+  /* ============================================================
+     Empty State
+     ============================================================ */
+  .empty-state {
+    @apply flex flex-col items-center justify-center py-16 px-6 text-center;
+  }
+  .empty-state-icon {
+    @apply w-16 h-16 rounded-2xl flex items-center justify-center mb-4
+           bg-surface-100 text-surface-400
+           border border-surface-200/60;
+  }
+  .dark .empty-state-icon {
+    @apply bg-surface-800 text-surface-500 border-surface-700/40;
+  }
+  .empty-state-title {
+    @apply text-base font-semibold text-surface-700 mb-1;
+  }
+  .dark .empty-state-title {
+    @apply text-surface-300;
+  }
+  .empty-state-desc {
+    @apply text-sm text-surface-500 max-w-sm;
+  }
+  .dark .empty-state-desc {
+    @apply text-surface-400;
+  }
+
+  /* ============================================================
+     Skeleton
+     ============================================================ */
+  .skeleton {
+    @apply rounded-md bg-surface-200 relative overflow-hidden;
+  }
+  .dark .skeleton {
+    @apply bg-surface-800;
+  }
+  .skeleton::after {
+    content: '';
+    @apply absolute inset-0 -translate-x-full;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.5), transparent);
+    animation: shimmer 1.8s linear infinite;
+  }
+  .dark .skeleton::after {
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.04), transparent);
   }
 }
 
@@ -349,13 +414,13 @@
     background-image: theme('backgroundImage.grid-dark');
   }
 
-  /* 点阵背景 - 更有科技感 */
+  /* 点阵背景 - 科技感 */
   .bg-dot-matrix {
-    background-image: radial-gradient(circle, rgb(0 0 0 / 0.08) 1px, transparent 1px);
-    background-size: 20px 20px;
+    background-image: radial-gradient(circle, rgb(0 0 0 / 0.06) 1px, transparent 1px);
+    background-size: 18px 18px;
   }
   .dark .bg-dot-matrix {
-    background-image: radial-gradient(circle, rgb(255 255 255 / 0.06) 1px, transparent 1px);
+    background-image: radial-gradient(circle, rgb(255 255 255 / 0.04) 1px, transparent 1px);
   }
 
   /* 扫描线效果 */
@@ -364,8 +429,8 @@
       0deg,
       transparent,
       transparent 2px,
-      rgb(0 0 0 / 0.015) 2px,
-      rgb(0 0 0 / 0.015) 4px
+      rgb(0 0 0 / 0.012) 2px,
+      rgb(0 0 0 / 0.012) 4px
     );
   }
   .dark .bg-scan-line {
@@ -373,23 +438,23 @@
       0deg,
       transparent,
       transparent 2px,
-      rgb(255 255 255 / 0.02) 2px,
-      rgb(255 255 255 / 0.02) 4px
+      rgb(255 255 255 / 0.015) 2px,
+      rgb(255 255 255 / 0.015) 4px
     );
   }
 
   /* 发光边框 */
   .border-glow-brand {
-    box-shadow: 0 0 0 1px rgb(58 69 232 / 0.2), 0 0 15px -5px rgb(58 69 232 / 0.15);
+    box-shadow: 0 0 0 1px rgb(79 107 255 / 0.2), 0 0 20px -8px rgb(79 107 255 / 0.15);
   }
   .dark .border-glow-brand {
-    box-shadow: 0 0 0 1px rgb(110 143 255 / 0.25), 0 0 20px -5px rgb(110 143 255 / 0.15);
+    box-shadow: 0 0 0 1px rgb(110 143 255 / 0.25), 0 0 24px -8px rgb(110 143 255 / 0.12);
   }
   .border-glow-accent {
-    box-shadow: 0 0 0 1px rgb(26 181 101 / 0.2), 0 0 15px -5px rgb(26 181 101 / 0.15);
+    box-shadow: 0 0 0 1px rgb(6 214 160 / 0.2), 0 0 20px -8px rgb(6 214 160 / 0.15);
   }
   .dark .border-glow-accent {
-    box-shadow: 0 0 0 1px rgb(63 210 130 / 0.25), 0 0 20px -5px rgb(63 210 130 / 0.15);
+    box-shadow: 0 0 0 1px rgb(6 214 160 / 0.25), 0 0 24px -8px rgb(6 214 160 / 0.12);
   }
 
   /* 数据面板装饰角标 */
@@ -397,29 +462,62 @@
   .panel-corners::after {
     content: '';
     position: absolute;
-    width: 12px;
-    height: 12px;
+    width: 10px;
+    height: 10px;
     pointer-events: none;
     z-index: 1;
   }
   .panel-corners::before {
     top: -1px;
     left: -1px;
-    border-top: 2px solid theme('colors.brand.400');
-    border-left: 2px solid theme('colors.brand.400');
+    border-top: 2px solid theme('colors.brand.400/0.5');
+    border-left: 2px solid theme('colors.brand.400/0.5');
     border-radius: 4px 0 0 0;
   }
   .panel-corners::after {
     bottom: -1px;
     right: -1px;
-    border-bottom: 2px solid theme('colors.brand.400');
-    border-right: 2px solid theme('colors.brand.400');
+    border-bottom: 2px solid theme('colors.brand.400/0.5');
+    border-right: 2px solid theme('colors.brand.400/0.5');
     border-radius: 0 0 4px 0;
   }
   .dark .panel-corners::before {
-    border-color: theme('colors.brand.500');
+    border-color: theme('colors.brand.500/0.4');
   }
   .dark .panel-corners::after {
-    border-color: theme('colors.brand.500');
+    border-color: theme('colors.brand.500/0.4');
+  }
+
+  /* 顶部强调线 —— 用于卡片 / 面板的彩色顶边 */
+  .accent-line-brand {
+    position: relative;
+  }
+  .accent-line-brand::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 20px;
+    right: 20px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, theme('colors.brand.400/0.5'), transparent);
+    z-index: 1;
+    pointer-events: none;
+  }
+  .dark .accent-line-brand::before {
+    background: linear-gradient(90deg, transparent, theme('colors.brand.500/0.4'), transparent);
+  }
+
+  /* 环形进度指示器 */
+  .ring-progress {
+    @apply relative inline-flex items-center justify-center;
+  }
+  .ring-progress-track {
+    @apply absolute inset-0 rounded-full;
+    background: conic-gradient(
+      theme('colors.brand.500') var(--progress),
+      transparent var(--progress)
+    );
+    mask: radial-gradient(transparent 65%, black 66%);
+    -webkit-mask: radial-gradient(transparent 65%, black 66%);
   }
 }

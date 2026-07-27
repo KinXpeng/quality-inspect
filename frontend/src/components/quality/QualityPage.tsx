@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 import { useChartTheme } from '../../utils/chartTheme'
+import { TechEmptyState } from '../common'
 import type { QualityGrade, ImprovementItem } from '../../types'
 
 const GRADE_COLORS: Record<QualityGrade, string> = {
@@ -123,20 +124,20 @@ export default function QualityPage() {
 
   if (!scanResult) {
     return (
-      <div className="p-6">
-        <div className="max-w-md mx-auto mt-16">
-          <div className="card p-10 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-surface-50 flex items-center justify-center mx-auto mb-4 dark:bg-surface-800">
-              <BarChart3 size={32} className="text-surface-300 dark:text-surface-600" />
-            </div>
-            <h3 className="text-base font-medium text-surface-700 mb-2 dark:text-surface-300">暂无质量分析数据</h3>
-            <p className="text-sm text-surface-400 mb-6 dark:text-surface-500">请先执行一次扫描以查看质量分析</p>
-            <Link to="/scanner" className="btn btn-primary">
-              <Search size={16} />
-              前往扫描
-            </Link>
-          </div>
-        </div>
+      <div className="p-6 bg-dot-matrix min-h-full">
+        <TechEmptyState
+          icon={BarChart3}
+          badge="READY · ANALYTICS.STANDBY"
+          title="暂无质量分析数据"
+          description="请先执行一次扫描，系统将基于六维度（代码规范、安全、性能、可维护性等）生成综合质量报告。"
+          primaryAction={{ to: '/scanner', label: '前往扫描检测', icon: Search }}
+          steps={[
+            { num: '01', label: '扫描项目', state: 'active' },
+            { num: '02', label: '查看结果', state: 'pending' },
+            { num: '03', label: '分析导出', state: 'pending' },
+          ]}
+          tip="TIP · 六维度评分 S/A/B/C/D 评级 · 改进建议按投入产出比排序"
+        />
       </div>
     )
   }

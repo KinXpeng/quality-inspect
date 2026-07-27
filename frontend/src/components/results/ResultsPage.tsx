@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
 import * as api from '../../services/api'
 import Modal from '../common/Modal'
+import { TechEmptyState } from '../common'
 import {
   AlertTriangle, AlertCircle, Info, HelpCircle, Search,
   ChevronDown, ChevronRight, FileText, BarChart3, Filter,
-  FolderOpen, X, Layers, LayoutList, Copy, Eye, Check, Code2, Loader2,
+  FolderOpen, X, Layers, LayoutList, Copy, Eye, Check, Code2, Loader2, Activity,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { Pagination } from '../common'
@@ -160,20 +161,20 @@ export default function ResultsPage() {
 
   if (!scanResult) {
     return (
-      <div className="p-6">
-        <div className="max-w-md mx-auto mt-16">
-          <div className="card p-10 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-surface-50 flex items-center justify-center mx-auto mb-4 dark:bg-surface-800">
-              <Search size={32} className="text-surface-300 dark:text-surface-600" />
-            </div>
-            <h3 className="text-base font-medium text-surface-700 mb-2 dark:text-surface-300">暂无检测结果</h3>
-            <p className="text-sm text-surface-400 mb-6 dark:text-surface-500">请先执行一次扫描以查看检测结果</p>
-            <Link to="/scanner" className="btn btn-primary">
-              <Search size={16} />
-              前往扫描
-            </Link>
-          </div>
-        </div>
+      <div className="p-6 bg-dot-matrix min-h-full">
+        <TechEmptyState
+          icon={Activity}
+          badge="READY · RESULTS.STANDBY"
+          title="暂无检测结果"
+          description="请先在扫描检测页面执行一次扫描，系统将自动按规则分组展示所有检测到的问题。"
+          primaryAction={{ to: '/scanner', label: '前往扫描检测', icon: Search }}
+          steps={[
+            { num: '01', label: '扫描项目', state: 'active' },
+            { num: '02', label: '查看结果', state: 'pending' },
+            { num: '03', label: '分析导出', state: 'pending' },
+          ]}
+          tip="TIP · 支持按规则/文件/严重级多维度筛选"
+        />
       </div>
     )
   }

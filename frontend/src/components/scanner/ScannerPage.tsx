@@ -1,5 +1,4 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
-import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
 import {
   Search, Zap, Loader2, CheckCircle2, AlertCircle, ChevronDown,
@@ -8,6 +7,7 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 import Modal from '../common/Modal'
+import { TechEmptyState } from '../common'
 import {
   RULE_CATEGORY_LABELS,
   type RuleCategory, type Severity,
@@ -179,22 +179,20 @@ export default function ScannerPage() {
   // No project loaded
   if (!project) {
     return (
-      <div className="p-6">
-        <div className="max-w-md mx-auto mt-16">
-          <div className="card p-10 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-surface-50 flex items-center justify-center mx-auto mb-4 dark:bg-surface-800">
-              <FolderOpen size={32} className="text-surface-300 dark:text-surface-600" />
-            </div>
-            <h3 className="text-base font-medium text-surface-700 mb-2 dark:text-surface-300">请先打开项目</h3>
-            <p className="text-sm text-surface-400 mb-6 dark:text-surface-500">
-              扫描前需要先在项目管理页面打开项目目录
-            </p>
-            <Link to="/project" className="btn btn-primary">
-              <FolderOpen size={16} />
-              前往项目管理
-            </Link>
-          </div>
-        </div>
+      <div className="p-6 bg-dot-matrix min-h-full">
+        <TechEmptyState
+          icon={FolderOpen}
+          badge="READY · SCANNER.STANDBY"
+          title="请先打开项目"
+          description="扫描前需要先在项目管理页面打开或选择一个项目目录，系统将自动识别框架类型与代码规模。"
+          primaryAction={{ to: '/project', label: '前往项目管理', icon: FolderOpen }}
+          steps={[
+            { num: '01', label: '打开项目', state: 'active' },
+            { num: '02', label: '勾选规则', state: 'pending' },
+            { num: '03', label: '执行扫描', state: 'pending' },
+          ]}
+          tip="TIP · 支持 React / Vue / 小程序 / 原生 JS"
+        />
       </div>
     )
   }
