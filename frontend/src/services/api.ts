@@ -122,6 +122,16 @@ export async function updateRule(rule: Partial<CheckRule> & { id: string }): Pro
   return request('/rules/update', { method: 'PUT', body: JSON.stringify(rule) })
 }
 
+// 重命名规则组
+export async function renameRuleDoc(oldName: string, newName: string): Promise<{ updated: number }> {
+  return request('/rules/rename-doc', { method: 'POST', body: JSON.stringify({ oldName, newName }) })
+}
+
+// 重置数据库
+export async function resetDatabase(): Promise<{ message: string }> {
+  return request('/db/reset', { method: 'POST' })
+}
+
 // ---- 质量分析 ----
 
 export async function getQualityReport(scanId: string): Promise<QualityReport> {

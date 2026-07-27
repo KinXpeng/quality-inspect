@@ -342,6 +342,31 @@ func (s *Store) DeleteCustomRulesByDoc(sourceDoc string) error {
 	return err
 }
 
+// RenameDoc updates all custom rules whose source_doc matches oldName to newName.
+func (s *Store) RenameDoc(oldName, newName string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE rules SET source_doc = ? WHERE source != 'builtin' AND source_doc = ?`, newName, oldName)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// Reset drops and recreates all tables, restoring the database to the template state.
+func (s *Store) Reset() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// 删除所有用户生成的数据表
+	_, _ = s.db.Exec(`DELETE FROM rules WHERE source != 'builtin'`)
+	_, _ = s.db.Exec(`DELETE FROM scan_records`)
+	_, _ = s.db.Exec(`DELETE FROM ai_config`)
+	_, _ = s.db.Exec(`DELETE FROM ai_provider_configs`)
+	// 重置所有内置规则为 enabled=1（默认启用状态）
+	_, _ = s.db.Exec(`UPDATE rules SET enabled = 1 WHERE source = 'builtin'`)
+	return nil
+}
+
 // ----- AI Config -----
 
 // GetAIConfig retrieves AI config from the key-value store.

@@ -115,6 +115,7 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/rules/custom", r.handleCustomRules)
 	r.mux.HandleFunc("/api/rules/custom/", r.handleCustomRuleByID)
 	r.mux.HandleFunc("/api/rules/update", r.handleUpdateRule)
+	r.mux.HandleFunc("/api/rules/rename-doc", r.handleRenameDoc)
 	r.mux.HandleFunc("/api/rules/regenerate-patterns", r.handleRegeneratePatterns)
 	r.mux.HandleFunc("/api/config/ai", r.handleAIConfig)
 	r.mux.HandleFunc("/api/config/ai/test", r.handleAIConfigTest)
@@ -139,6 +140,7 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/fs/roots", r.handleFsRoots)
 	r.mux.HandleFunc("/api/fs/locate", r.handleFsLocate)
 	r.mux.HandleFunc("/api/fs/common", r.handleFsCommonPaths)
+	r.mux.HandleFunc("/api/db/reset", r.handleDBReset)
 }
 
 // ServeHTTP implements http.Handler — with panic recovery to prevent crashing the server
@@ -2169,6 +2171,52 @@ func generateID() string {
 	defer idMu.Unlock()
 	idCounter++
 	return fmt.Sprintf("scan-%d-%d", time.Now().UnixMilli(), idCounter)
+}
+
+// ---- Rename Doc ----
+
+// POST /api/rules/rename-doc — 重命名规则组（更新所有匹配 sourceDoc 的规则的 sourceDoc）
+func (r *Router) handleRenameDoc(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var body struct {
+		OldName string `json:"oldName"`
+		NewName string `json:"newName"`
+	}
+	if err := readJSON(req, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request: "+err.Error())
+		return
+	}
+	if body.OldName == "" || body.NewName == "" {
+		writeError(w, http.StatusBadRequest, "oldName and newName are required")
+		return
+	}
+	updated, err := r.store.RenameDoc(body.OldName, body.NewName)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to rename: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message": "ok",
+		"updated": updated,
+	})
+}
+
+// ---- DB Reset ----
+
+// POST /api/db/reset — 重置数据库，恢复到仅含规则模板的初始状态
+func (r *Router) handleDBReset(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if err := r.store.Reset(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to reset database: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "数据库已重置为初始状态"})
 }
 
 func sanitizeFilename(name string) string {

@@ -253,6 +253,9 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const editInputRef = useRef<HTMLInputElement>(null)
+  const uploadSeqRef = useRef(documents.length + 1)
+  const [groupName, setGroupName] = useState('')
   const [uploading, setUploading] = useState(false)
   const [uploadingAI, setUploadingAI] = useState(false)
   const [error, setError] = useState('')
@@ -261,6 +264,9 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
   const [pendingFile, setPendingFile] = useState<{ name: string; content: string } | null>(null)
   const [sizeNotice, setSizeNotice] = useState('')
   const [success, setSuccess] = useState('')
+  // 行内重命名
+  const [editingDocId, setEditingDocId] = useState<string | null>(null)
+  const [editName, setEditName] = useState('')
 
   useEffect(() => {
     if (!uploading) { setElapsed(0); return }
@@ -268,6 +274,8 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
     const id = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 500)
     return () => clearInterval(id)
   }, [uploading])
+  // 同步已有文档数，保证命名序号递增
+  useEffect(() => { uploadSeqRef.current = documents.length + 1 }, [documents.length])
 
   const filtered = rules.filter(r =>
     !search || r.name.toLowerCase().includes(search.toLowerCase()) || r.description.toLowerCase().includes(search.toLowerCase())
@@ -278,6 +286,38 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
     await runUpload(file, useAI)
   }
   const cancelUpload = () => abortRef.current?.abort()
+
+  // 行内重命名规则组
+  const startRename = (doc: RuleDocument) => {
+    setEditingDocId(doc.id)
+    setEditName(doc.name)
+    setTimeout(() => editInputRef.current?.focus(), 50)
+  }
+  const confirmRename = () => {
+    if (!editingDocId || !editName.trim()) { setEditingDocId(null); return }
+    const newName = editName.trim()
+    const s = useStore.getState()
+    const oldDoc = s.ruleDocuments.find(d => d.id === editingDocId)
+    if (!oldDoc) { setEditingDocId(null); return }
+    const oldName = oldDoc.name
+    // 立即更新 store（乐观更新）
+    const updatedDocs = s.ruleDocuments.map(d =>
+      d.id === editingDocId ? { ...d, name: newName } : d
+    )
+    const updatedRules = s.customRules.map(r =>
+      r.source === 'custom-md' && r.sourceDoc === oldName
+        ? { ...r, sourceDoc: newName }
+        : r
+    )
+    useStore.setState({ ruleDocuments: updatedDocs, customRules: updatedRules })
+    setEditingDocId(null)
+    // 同步到后端
+    api.renameRuleDoc(oldName, newName).catch(() => {
+      // 回滚
+      useStore.setState({ ruleDocuments: s.ruleDocuments, customRules: s.customRules })
+    })
+  }
+  const cancelRename = () => setEditingDocId(null)
 
   const runUpload = async (file: File, ai: boolean) => {
     const kb = file.size / 1024
@@ -292,6 +332,10 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
         ? `文档大小 ${mb.toFixed(2)} MB (${chars.toLocaleString()} 字符)，AI 将按章节自动拆分并行处理。`
         : `文档大小 ${mb.toFixed(2)} MB (${chars.toLocaleString()} 字符)，AI 整体解析。`)
     } else { setSizeNotice(`文档大小 ${mb.toFixed(2)} MB (${chars.toLocaleString()} 字符)。`) }
+    // 生成默认组名
+    const docName = groupName.trim() || `自定义规则${uploadSeqRef.current}`
+    uploadSeqRef.current++
+    setGroupName('')
     setPendingFile({ name: file.name, content })
     const ctrl = new AbortController(); abortRef.current = ctrl
     setUploading(true); setUploadingAI(ai); setError(''); setSuccess('')
@@ -300,8 +344,10 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
         ? await api.optimizeMdRules({ content, name: file.name }, ctrl.signal)
         : await api.parseMdRules({ content, name: file.name }, ctrl.signal)
       if (resp.success && resp.rules.length > 0) {
-        const doc: RuleDocument = { id: `doc-${Date.now()}`, name: file.name, content, rules: resp.rules, parsedAt: new Date().toISOString(), version: 1 }
-        onAddMdRules(resp.rules, doc); setPendingFile(null)
+        // 将每条规则的 sourceDoc 指向组名，保证后续按组区分
+        const namedRules = resp.rules.map(r => ({ ...r, sourceDoc: docName }))
+        const doc: RuleDocument = { id: `doc-${Date.now()}`, name: docName, content, rules: namedRules, parsedAt: new Date().toISOString(), version: 1 }
+        onAddMdRules(namedRules, doc); setPendingFile(null)
         setSuccess(resp.heuristic
           ? `已根据文档内容生成 ${resp.rules.length} 条通用规则（AI 未能精确识别，建议手动完善）`
           : (willChunk ? `成功提取 ${resp.rules.length} 条规则（来自多个章节的合并结果）` : `成功提取 ${resp.rules.length} 条规则`))
@@ -339,6 +385,17 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
               </p>
             </div>
             <div className="flex items-center gap-2">
+              {/* 规则组命名 */}
+              <input
+                type="text"
+                value={groupName}
+                onChange={e => setGroupName(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && fileInputRef.current?.click()}
+                placeholder={`自定义规则${documents.length + 1}`}
+                disabled={uploading}
+                className="input w-36 !h-9 text-xs text-center"
+                title="为本次上传的规则组命名"
+              />
               <label className={clsx(
                 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-all border',
                 useAI ? 'bg-purple-50 border-purple-300 text-purple-700 dark:bg-purple-500/10 dark:border-purple-500/40 dark:text-purple-400'
@@ -396,31 +453,64 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
         <div className="card p-6">
           <div className="flex items-center gap-2 mb-4">
             <FileCode size={16} className="text-surface-400 dark:text-surface-500" />
-            <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">已上传文档 ({documents.length})</h3>
+            <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">已上传规则组 ({documents.length})</h3>
           </div>
           <div className="space-y-2">
-            {documents.map(doc => (
-              <div key={doc.id} className="flex items-center justify-between p-3.5 rounded-xl bg-surface-50 dark:bg-surface-800 border border-surface-100/80 dark:border-surface-700/50">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-500/10 flex items-center justify-center flex-shrink-0">
-                    <FileCode size={17} className="text-blue-600 dark:text-blue-400" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-surface-900 dark:text-surface-100 truncate">{doc.name}</div>
-                    <div className="text-xs text-surface-400 dark:text-surface-500 flex items-center gap-2 mt-0.5">
-                      <Calendar size={11} /> {new Date(doc.parsedAt).toLocaleDateString('zh-CN')}
-                      <span>·</span> {doc.rules.length} 条规则
+            {documents.map((doc, idx) => {
+              // 每组不同颜色以视觉区分上传批次
+              const colors = [
+                'bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400',
+                'bg-purple-50 dark:bg-purple-500/10 text-purple-600 dark:text-purple-400',
+                'bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400',
+                'bg-accent-50 dark:bg-accent-500/10 text-accent-600 dark:text-accent-400',
+              ]
+              const c = colors[idx % colors.length]
+              return (
+                <div key={doc.id} className="flex items-center justify-between p-3.5 rounded-xl bg-surface-50 dark:bg-surface-800 border border-surface-100/80 dark:border-surface-700/50">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className={clsx('w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0', c)}>
+                      <span className="font-mono font-bold text-xs">#{idx + 1}</span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      {editingDocId === doc.id ? (
+                        <input
+                          ref={editInputRef}
+                          type="text"
+                          value={editName}
+                          onChange={e => setEditName(e.target.value)}
+                          onKeyDown={e => { if (e.key === 'Enter') confirmRename(); if (e.key === 'Escape') cancelRename() }}
+                          onBlur={confirmRename}
+                          className="w-full text-sm font-medium bg-white dark:bg-surface-700 border border-brand-300 dark:border-brand-500/40 rounded-md px-2 py-0.5 outline-none focus:ring-2 focus:ring-brand-100"
+                        />
+                      ) : (
+                        <div
+                          className="text-sm font-medium text-surface-900 dark:text-surface-100 truncate cursor-pointer hover:text-brand-600 dark:hover:text-brand-400 transition-colors group"
+                          onClick={() => startRename(doc)}
+                          title="点击重命名"
+                        >
+                          {doc.name}
+                          <span className="inline-block ml-1.5 opacity-0 group-hover:opacity-100 text-surface-400 dark:text-surface-500">
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="inline-block -mt-0.5">
+                              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>
+                            </svg>
+                          </span>
+                        </div>
+                      )}
+                      <div className="text-xs text-surface-400 dark:text-surface-500 flex items-center gap-2 mt-0.5">
+                        <Calendar size={11} /> {new Date(doc.parsedAt).toLocaleDateString('zh-CN')}
+                        <span>·</span> {doc.rules.length} 条规则
+                      </div>
                     </div>
                   </div>
+                  <button
+                    onClick={async () => { for (const rule of doc.rules) await onDeleteRule(rule.id) }}
+                    className="text-xs text-surface-400 hover:text-red-500 flex items-center gap-1 hover:bg-red-50 px-2 py-1 rounded-md transition-colors dark:text-surface-500 dark:hover:text-red-400 dark:hover:bg-red-500/10 flex-shrink-0 ml-2"
+                  >
+                    <Trash2 size={13} /> 删除规则组
+                  </button>
                 </div>
-                <button
-                  onClick={async () => { for (const rule of doc.rules) await onDeleteRule(rule.id) }}
-                  className="text-xs text-surface-400 hover:text-red-500 flex items-center gap-1 hover:bg-red-50 px-2 py-1 rounded-md transition-colors dark:text-surface-500 dark:hover:text-red-400 dark:hover:bg-red-500/10 flex-shrink-0"
-                >
-                  <Trash2 size={13} /> 删除
-                </button>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       )}

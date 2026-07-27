@@ -740,6 +740,73 @@ export default function ScannerPage() {
         )}
       </div>
 
+      {/* 自定义规则组 —— 按文档分组，可整组选择 */}
+      {(() => {
+        const documents = useStore.getState().ruleDocuments
+        const customIds = new Set(selectedRuleIds)
+        if (documents.length === 0) return null
+        return (
+          <div className="card overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 bg-purple-50/40 dark:bg-purple-500/[0.05] border-b border-surface-100 dark:border-surface-800">
+              <div className="flex items-center gap-2">
+                <FileCode size={15} className="text-purple-600 dark:text-purple-400" />
+                <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">
+                  自定义规则组 ({documents.length})
+                </h3>
+              </div>
+              <span className="text-[11px] text-surface-400 dark:text-surface-500">
+                可整组或按条选择
+              </span>
+            </div>
+            {documents.map((doc, idx) => {
+              const docRuleIds = new Set(doc.rules.map(r => r.id))
+              const pickedCount = doc.rules.filter(r => selectedRuleIds.has(r.id)).length
+              const allPicked = doc.rules.length > 0 && doc.rules.every(r => selectedRuleIds.has(r.id))
+              const toggleGroup = () => {
+                if (allPicked) {
+                  setSelectedRuleIds(prev => { const n = new Set(prev); docRuleIds.forEach(id => n.delete(id)); return n })
+                } else {
+                  setSelectedRuleIds(prev => { const n = new Set(prev); docRuleIds.forEach(id => n.add(id)); return n })
+                }
+              }
+              return (
+                <div key={doc.id} className="border-b border-surface-100 dark:border-surface-800 last:border-b-0">
+                  <div className="flex items-center gap-2 px-4 py-2.5 bg-surface-50/30 dark:bg-surface-800/20 cursor-pointer hover:bg-surface-50 dark:hover:bg-surface-800/40"
+                    onClick={toggleGroup}>
+                    <span className={clsx('w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0',
+                      allPicked ? 'bg-purple-600 border-purple-600' : 'border-surface-300 dark:border-surface-600')}>
+                      {allPicked && <Check size={10} className="text-white" strokeWidth={3} />}
+                    </span>
+                    <span className="text-xs font-medium text-surface-700 dark:text-surface-300 flex-1">{doc.name}</span>
+                    <span className="text-[10px] font-mono text-surface-400 dark:text-surface-500">{pickedCount}/{doc.rules.length}</span>
+                    <span className="text-[10px] text-purple-600 dark:text-purple-400 font-medium">
+                      {allPicked ? '全不选' : '全选组'}
+                    </span>
+                  </div>
+                  <div className="bg-white dark:bg-surface-900 divide-y divide-surface-100 dark:divide-surface-800">
+                    {doc.rules.map(rule => (
+                      <button
+                        key={rule.id}
+                        onClick={() => toggleRule(rule.id)}
+                        className="flex items-center gap-2.5 w-full px-6 py-2 text-left hover:bg-surface-50/60 dark:hover:bg-surface-800/40 transition-colors"
+                      >
+                        {selectedRuleIds.has(rule.id) ? (
+                          <CheckSquare size={14} className="text-purple-600 flex-shrink-0" />
+                        ) : (
+                          <Square size={14} className="text-surface-300 flex-shrink-0 dark:text-surface-500" />
+                        )}
+                        <span className="text-xs text-surface-700 dark:text-surface-300 truncate flex-1">{rule.name}</span>
+                        <span className={clsx(SEVERITY_BADGE[rule.severity], 'text-[10px]')}>{SEVERITY_LABELS[rule.severity]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )
+      })()}
+
       {/* 扫描确认弹窗 */}
       <Modal open={showConfirm} onClose={() => setShowConfirm(false)}>
         <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in">

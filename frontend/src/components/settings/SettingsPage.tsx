@@ -4,7 +4,7 @@ import * as api from '../../services/api'
 import type { AIConfig } from '../../types'
 import {
   Settings, Cpu, Key, Globe, Wifi, CheckCircle2, AlertCircle,
-  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus,
+  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus, RotateCcw,
 } from 'lucide-react'
 import clsx from 'clsx'
 
@@ -69,6 +69,8 @@ export default function SettingsPage() {
   const [saveError, setSaveError] = useState('')
   const [saved, setSaved] = useState(false)
   const [showKey, setShowKey] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [resetMsg, setResetMsg] = useState('')
 
   // 模型列表
   const [modelList, setModelList] = useState<string[]>([])
@@ -646,6 +648,54 @@ export default function SettingsPage() {
             推荐使用 DeepSeek（便宜）或 GLM-4-Flash（免费额度）
           </div>
         </div>
+      </div>
+
+      {/* 数据库重置 */}
+      <div className="card p-5 space-y-3 border-red-200 dark:border-red-800/40">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-red-50 dark:bg-red-500/10 flex items-center justify-center">
+              <RotateCcw size={14} className="text-red-600 dark:text-red-400" />
+            </div>
+            <div>
+              <h3 className="text-xs font-semibold text-surface-700 dark:text-surface-300">数据管理</h3>
+              <p className="text-[11px] text-surface-400 dark:text-surface-500">清除所有用户数据，恢复到初始状态</p>
+            </div>
+          </div>
+          <button
+            onClick={async () => {
+              if (!confirm('确定要清除所有数据吗？\n\n这将删除：\n· 所有自定义规则\n· 所有扫描记录\n· 所有 AI 配置\n· 所有检查方案\n\n此操作不可撤销！')) return
+              setResetting(true)
+              setResetMsg('')
+              try {
+                await api.resetDatabase()
+                setResetMsg('数据库已重置为初始状态')
+                // 重新加载规则
+                useStore.getState().loadBuiltinRules()
+                useStore.getState().loadProfiles()
+              } catch (err) {
+                setResetMsg(err instanceof Error ? err.message : '重置失败')
+              } finally {
+                setResetting(false)
+                setTimeout(() => setResetMsg(''), 4000)
+              }
+            }}
+            disabled={resetting}
+            className="btn btn-danger btn-sm"
+          >
+            {resetting ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
+            重置数据库
+          </button>
+        </div>
+        {resetMsg && (
+          <div className={clsx(
+            'text-xs px-3 py-2 rounded-lg',
+            resetMsg.includes('已重置') ? 'bg-accent-50 text-accent-700 dark:bg-accent-900/30 dark:text-accent-400 border border-accent-200 dark:border-accent-700/30'
+            : 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-400 border border-red-200 dark:border-red-700/30'
+          )}>
+            {resetMsg}
+          </div>
+        )}
       </div>
     </div>
   )
