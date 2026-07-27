@@ -13,7 +13,6 @@ import {
 import clsx from 'clsx'
 import { useChartTheme } from '../../utils/chartTheme'
 import type { QualityGrade, Severity } from '../../types'
-import logoUrl from '../../assets/images/logo.png'
 
 const GRADE_STYLES: Record<QualityGrade, string> = {
   S: 'text-accent-600 dark:text-accent-400 bg-accent-50 dark:bg-accent-900/30 border-accent-200 dark:border-accent-700/30',
@@ -127,19 +126,8 @@ export default function DashboardPage() {
         <div className="max-w-5xl mx-auto relative z-10">
           {/* 左右两栏布局 */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16 items-center">
-            {/* 左侧：品牌区 */}
+            {/* 左侧：欢迎语 */}
             <div className="text-center lg:text-left">
-              <div className="inline-flex items-center gap-3 mb-6 lg:mb-8">
-                <div className="relative">
-                  <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-brand-400 to-accent-400 blur-lg opacity-20 dark:opacity-30 animate-glow-pulse" />
-                  <img src={logoUrl} alt="QI Logo" className="relative w-14 h-14 rounded-xl object-contain" draggable={false} />
-                </div>
-                <div className="hidden lg:block text-left">
-                  <div className="text-lg font-bold text-surface-900 dark:text-surface-100">Quality Inspect</div>
-                  <div className="text-[11px] font-mono text-surface-400 dark:text-surface-500">v1.0 · CODE.AI</div>
-                </div>
-              </div>
-
               <h1 className="text-3xl lg:text-4xl font-extrabold text-surface-900 dark:text-surface-100 tracking-tight mb-4 leading-tight">
                 欢迎使用 <span className="text-gradient-cyber">Quality Inspect</span>
               </h1>

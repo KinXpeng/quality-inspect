@@ -852,27 +852,22 @@ export default function ScannerPage() {
               </div>
 
               {/* === AI 智能检测说明（统一启用，不可关闭） === */}
-              <div className="flex items-start gap-3 p-3.5 rounded-lg border bg-purple-50 border-purple-400 dark:bg-purple-900/20 dark:border-purple-500">
-                <div className="flex-shrink-0 w-10 h-6 rounded-full relative transition-colors mt-0.5 bg-purple-600">
-                  <span className="absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform translate-x-[18px]" />
+              <div className="p-3.5 rounded-lg border bg-purple-50 border-purple-400 dark:bg-purple-900/20 dark:border-purple-500">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles size={13} className="text-purple-600 dark:text-purple-400" />
+                  <span className="text-sm font-medium text-purple-700 dark:text-purple-300">
+                    AI 智能扫描（已启用）
+                  </span>
                 </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <Sparkles size={13} className="text-purple-600 dark:text-purple-400" />
-                    <span className="text-sm font-medium text-purple-700 dark:text-purple-300">
-                      AI 智能扫描（已启用）
-                    </span>
-                  </div>
-                  <p className="text-xs text-surface-400 mt-0.5 dark:text-surface-500 leading-relaxed">
-                    根据每条规则动态化生成 AI 提示词，AI 智能判断违规、给出具体证据和修复建议，
-                    避免普通正则的生硬匹配和误报。
+                <p className="text-xs text-surface-400 mt-1 dark:text-surface-500 leading-relaxed">
+                  根据每条规则动态化生成 AI 提示词，AI 智能判断违规、给出具体证据和修复建议，
+                  避免普通正则的生硬匹配和误报。
+                </p>
+                {selectedRulesBreakdown.custom > 0 && (
+                  <p className="text-[11px] text-purple-600 dark:text-purple-400 mt-1 font-medium">
+                    AI 将对 {selectedRulesBreakdown.custom} 条自定义规则进行智能识别
                   </p>
-                  {selectedRulesBreakdown.custom > 0 && (
-                    <p className="text-[11px] text-purple-600 dark:text-purple-400 mt-1 font-medium">
-                      AI 将对 {selectedRulesBreakdown.custom} 条自定义规则进行智能识别
-                    </p>
-                  )}
-                </div>
+                )}
               </div>
 
               {/* 检查方案 */}
