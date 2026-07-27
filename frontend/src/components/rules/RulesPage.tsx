@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, useMemo } from 'react'
 import { useStore } from '../../store'
 import * as api from '../../services/api'
 import {
@@ -128,6 +128,8 @@ export default function RulesPage() {
           onDelete={deleteProfile}
           builtinRulesCount={builtinRules.filter(r => r.enabled).length}
           customRulesCount={customRules.filter(r => r.enabled).length}
+          customRules={customRules.filter(r => r.enabled)}
+          ruleDocuments={ruleDocuments}
         />
       </div>
     </div>
@@ -449,30 +451,57 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
    Tab 3: Profiles
    ============================================================ */
 
-function ProfilesTab({ profiles, onSave, onDelete, builtinRulesCount, customRulesCount }: {
+function ProfilesTab({ profiles, onSave, onDelete, builtinRulesCount, customRulesCount, customRules, ruleDocuments }: {
   profiles: CheckProfile[]; onSave: (p: CheckProfile) => Promise<void>; onDelete: (id: string) => Promise<void>
   builtinRulesCount: number; customRulesCount: number
+  customRules: CheckRule[]; ruleDocuments: RuleDocument[]
 }) {
   const [showForm, setShowForm] = useState(false)
   const [name, setName] = useState(''); const [description, setDescription] = useState('')
   const [selectedCats, setSelectedCats] = useState<Set<RuleCategory>>(new Set())
   const [selectedSevs, setSelectedSevs] = useState<Set<Severity>>(new Set())
-  const [includeCustom, setIncludeCustom] = useState(true)
+  const [customMode, setCustomMode] = useState<'all' | 'none' | 'specific'>('all')
+  const [pickedCustomRuleIds, setPickedCustomRuleIds] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
+  const [collapsedDocs, setCollapsedDocs] = useState<Set<string>>(new Set())
+
+  // 把自定义规则按 MD 文档分组
+  const customByDoc = useMemo(() => {
+    const map = new Map<string, CheckRule[]>()
+    for (const r of customRules) {
+      const key = r.sourceDoc || '未分类'
+      if (!map.has(key)) map.set(key, [])
+      map.get(key)!.push(r)
+    }
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b))
+  }, [customRules])
 
   const handleSave = async () => {
     if (!name.trim()) return; setSaving(true)
     const profile: CheckProfile = {
       id: `profile-${Date.now()}`, name: name.trim(), description: description.trim(),
       ruleIds: [], categoryFilter: Array.from(selectedCats), severityFilter: Array.from(selectedSevs),
-      includeCustomRules: includeCustom,
+      includeCustomRules: customMode,
+      customRuleIds: customMode === 'specific' ? Array.from(pickedCustomRuleIds) : [],
       createdAt: new Date().toISOString(),
     }
     await onSave(profile); setSaving(false); setShowForm(false)
-    setName(''); setDescription(''); setSelectedCats(new Set()); setSelectedSevs(new Set()); setIncludeCustom(true)
+    setName(''); setDescription(''); setSelectedCats(new Set()); setSelectedSevs(new Set())
+    setCustomMode('all'); setPickedCustomRuleIds(new Set()); setCollapsedDocs(new Set())
   }
   const toggleCat = (cat: RuleCategory) => setSelectedCats(prev => { const n = new Set(prev); n.has(cat) ? n.delete(cat) : n.add(cat); return n })
   const toggleSev = (sev: Severity) => setSelectedSevs(prev => { const n = new Set(prev); n.has(sev) ? n.delete(sev) : n.add(sev); return n })
+  const toggleCustomRule = (id: string) => setPickedCustomRuleIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
+  const toggleAllInDoc = (docName: string) => {
+    const rules = customByDoc.find(([n]) => n === docName)?.[1] ?? []
+    const allOn = rules.every(r => pickedCustomRuleIds.has(r.id))
+    setPickedCustomRuleIds(prev => {
+      const n = new Set(prev)
+      rules.forEach(r => allOn ? n.delete(r.id) : n.add(r.id))
+      return n
+    })
+  }
+  const toggleDocCollapsed = (docName: string) => setCollapsedDocs(prev => { const n = new Set(prev); n.has(docName) ? n.delete(docName) : n.add(docName); return n })
 
   return (
     <div className="space-y-5">
@@ -524,26 +553,114 @@ function ProfilesTab({ profiles, onSave, onDelete, builtinRulesCount, customRule
               ))}
             </div>
           </div>
-          {/* 包含自定义规则 —— 始终显示，无自定义规则时强制勾选也没用但保留 UI 一致 */}
+          {/* 自定义 MD 规则 —— 三态选择：全部 / 不应用 / 指定 */}
           {customRulesCount > 0 && (
             <div>
-              <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">规则来源</label>
-              <label className={clsx(
-                'flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border cursor-pointer transition-colors max-w-md',
-                includeCustom
-                  ? 'bg-purple-50 border-purple-300 dark:bg-purple-500/10 dark:border-purple-500/40'
-                  : 'bg-white border-surface-200 hover:border-surface-300 dark:bg-surface-800 dark:border-surface-700'
-              )}>
-                <input type="checkbox" checked={includeCustom} onChange={e => setIncludeCustom(e.target.checked)} className="sr-only" />
-                <span className={clsx('w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0',
-                  includeCustom ? 'bg-purple-600 border-purple-600' : 'border-surface-300 dark:border-surface-500')}>
-                  {includeCustom && <Check size={11} className="text-white" />}
+              <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">
+                自定义 MD 规则
+                <span className="ml-2 text-[11px] font-normal text-surface-400 dark:text-surface-500">
+                  共 {customRulesCount} 条
                 </span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-medium text-surface-800 dark:text-surface-200">同时应用自定义 MD 规则</div>
-                  <div className="text-[11px] text-surface-400 dark:text-surface-500">当前有 <span className="font-mono text-purple-600 dark:text-purple-400 font-semibold">{customRulesCount}</span> 条自定义规则将一并应用</div>
-                </div>
               </label>
+              {/* 三态切换 */}
+              <div className="segment inline-flex">
+                {([
+                  { value: 'all' as const, label: '全部应用', desc: `全部 ${customRulesCount} 条` },
+                  { value: 'specific' as const, label: '指定规则', desc: `已选 ${pickedCustomRuleIds.size}` },
+                  { value: 'none' as const, label: '不应用', desc: '' },
+                ]).map(opt => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setCustomMode(opt.value)}
+                    className={clsx('segment-item flex items-center gap-1.5',
+                      customMode === opt.value && 'segment-item-active')}
+                  >
+                    <span>{opt.label}</span>
+                    {opt.desc && <span className="font-mono text-[10px] text-surface-400 dark:text-surface-500">· {opt.desc}</span>}
+                  </button>
+                ))}
+              </div>
+
+              {/* 指定规则 —— 按 MD 文档分组列出 */}
+              {customMode === 'specific' && (
+                <div className="mt-3 rounded-xl border border-surface-200 dark:border-surface-700 overflow-hidden">
+                  {customByDoc.map(([docName, rules]) => {
+                    const collapsed = collapsedDocs.has(docName)
+                    const pickedCount = rules.filter(r => pickedCustomRuleIds.has(r.id)).length
+                    return (
+                      <div key={docName} className="border-b last:border-b-0 border-surface-100 dark:border-surface-800">
+                        {/* 文档头 */}
+                        <div
+                          onClick={() => toggleDocCollapsed(docName)}
+                          className="flex items-center gap-2 px-4 py-2.5 cursor-pointer hover:bg-surface-50/80 dark:hover:bg-surface-800/40 transition-colors bg-surface-50/40 dark:bg-surface-800/20"
+                        >
+                          {collapsed ? <ChevronRight size={14} className="text-surface-400 flex-shrink-0" /> : <ChevronDown size={14} className="text-surface-400 flex-shrink-0" />}
+                          <FileText size={14} className="text-blue-500 flex-shrink-0" />
+                          <span className="text-xs font-medium text-surface-800 dark:text-surface-200 flex-1 truncate">{docName}</span>
+                          <span className="text-[10px] font-mono text-surface-400 dark:text-surface-500 flex-shrink-0">
+                            {pickedCount}/{rules.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); toggleAllInDoc(docName) }}
+                            className="text-[10px] font-medium text-brand-600 dark:text-brand-400 hover:underline flex-shrink-0 ml-2"
+                          >
+                            {pickedCount === rules.length ? '全不选' : '全选'}
+                          </button>
+                        </div>
+                        {/* 规则列表 */}
+                        {!collapsed && (
+                          <div className="bg-white dark:bg-surface-900 divide-y divide-surface-100 dark:divide-surface-800">
+                            {rules.map(rule => {
+                              const picked = pickedCustomRuleIds.has(rule.id)
+                              return (
+                                <label
+                                  key={rule.id}
+                                  className={clsx(
+                                    'flex items-center gap-3 px-4 py-2 cursor-pointer transition-colors',
+                                    picked
+                                      ? 'bg-purple-50/40 dark:bg-purple-500/5'
+                                      : 'hover:bg-surface-50/60 dark:hover:bg-surface-800/40'
+                                  )}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={picked}
+                                    onChange={() => toggleCustomRule(rule.id)}
+                                    className="sr-only"
+                                  />
+                                  <span className={clsx('w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0 transition-colors',
+                                    picked
+                                      ? 'bg-purple-600 border-purple-600'
+                                      : 'border-surface-300 dark:border-surface-600')}>
+                                    {picked && <Check size={11} className="text-white" strokeWidth={3} />}
+                                  </span>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="text-xs font-medium text-surface-800 dark:text-surface-200 truncate">{rule.name}</div>
+                                    <div className="text-[10px] text-surface-400 dark:text-surface-500 truncate flex items-center gap-1.5 mt-0.5">
+                                      <span className={clsx(SEVERITY_BADGE[rule.severity], 'text-[9px]')}>{SEVERITY_LABELS[rule.severity]}</span>
+                                      {rule.description && <span className="truncate">{rule.description}</span>}
+                                    </div>
+                                  </div>
+                                </label>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              {/* 全部应用时的摘要 */}
+              {customMode === 'all' && (
+                <div className="mt-3 px-3 py-2 rounded-lg bg-purple-50/40 dark:bg-purple-500/5 border border-purple-100/60 dark:border-purple-500/20 text-[11px] text-surface-600 dark:text-surface-400 flex items-center gap-1.5">
+                  <Check size={11} className="text-purple-600 dark:text-purple-400" />
+                  将应用全部 <span className="font-mono font-semibold text-purple-600 dark:text-purple-400">{customRulesCount}</span> 条自定义规则
+                </div>
+              )}
             </div>
           )}
           <div className="flex gap-2 pt-1">
@@ -564,11 +681,14 @@ function ProfilesTab({ profiles, onSave, onDelete, builtinRulesCount, customRule
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {profiles.map(p => {
-            // 预估该方案实际应用的内置规则数
-            const matchedBuiltin = (() => {
-              if (p.categoryFilter.length === 0 && p.severityFilter.length === 0) return builtinRulesCount
-              return builtinRulesCount // 真实数量由后端计算；这里只展示占位
-            })()
+            // 兼容旧数据
+            const legacyBool = (p as any).includeCustomRules
+            const mode: 'all' | 'none' | 'specific' = legacyBool === false ? 'none'
+              : legacyBool === true ? 'all'
+              : (p.includeCustomRules || 'all')
+            const customCount = mode === 'none' ? 0
+              : mode === 'all' ? customRulesCount
+              : (p.customRuleIds?.length ?? 0)
             return (
               <div key={p.id} className="card group hover:shadow-md transition-shadow">
                 <div className="p-5">
@@ -586,23 +706,20 @@ function ProfilesTab({ profiles, onSave, onDelete, builtinRulesCount, customRule
                     {p.severityFilter.map(sev => <span key={sev} className={clsx(SEVERITY_BADGE[sev], 'text-[10px]')}>{SEVERITY_LABELS[sev]}</span>)}
                   </div>
                   {/* 规则统计行 */}
-                  <div className="mt-3 pt-3 border-t border-surface-100 dark:border-surface-800 flex items-center gap-3 text-[11px]">
-                    <span className="text-surface-500 dark:text-surface-400">应用规则：</span>
+                  <div className="mt-3 pt-3 border-t border-surface-100 dark:border-surface-800 flex items-center gap-2 text-[11px] flex-wrap">
                     {p.categoryFilter.length > 0 || p.severityFilter.length > 0 ? (
-                      <span className="text-surface-400 dark:text-surface-500">按筛选条件匹配</span>
+                      <span className="text-surface-400 dark:text-surface-500">内置按筛选匹配</span>
                     ) : (
-                      <span className="font-mono font-semibold text-brand-600 dark:text-brand-400">{matchedBuiltin} 条</span>
+                      <span className="text-surface-500 dark:text-surface-400">内置 <span className="font-mono font-semibold text-brand-600 dark:text-brand-400">{builtinRulesCount}</span> 条</span>
                     )}
-                    {p.includeCustomRules && customRulesCount > 0 && (
-                      <span className="text-surface-400 dark:text-surface-500">+
-                        <span className="font-mono font-semibold text-purple-600 dark:text-purple-400 ml-1">{customRulesCount} 条自定义</span>
-                      </span>
+                    {mode === 'none' ? (
+                      <span className="text-surface-400 dark:text-surface-500">不应用自定义规则</span>
+                    ) : mode === 'specific' ? (
+                      <span className="text-surface-500 dark:text-surface-400">自定义 <span className="font-mono font-semibold text-purple-600 dark:text-purple-400">{customCount}</span> 条（指定）</span>
+                    ) : (
+                      <span className="text-surface-500 dark:text-surface-400">+ 自定义 <span className="font-mono font-semibold text-purple-600 dark:text-purple-400">{customCount}</span> 条（全部）</span>
                     )}
                   </div>
-                  {/* 旧数据兼容：includeCustomRules 字段缺失时默认为 true */}
-                  {(p as any).includeCustomRules === undefined && customRulesCount > 0 && (
-                    <div className="mt-2 text-[10px] text-surface-400 dark:text-surface-500">* 此方案为旧数据，默认包含全部自定义规则</div>
-                  )}
                 </div>
               </div>
             )

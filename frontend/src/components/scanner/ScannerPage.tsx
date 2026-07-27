@@ -267,10 +267,19 @@ export default function ScannerPage() {
       if (p.severityFilter.length > 0 && !p.severityFilter.includes(r.severity)) return false
       return true
     })
-    const includeCustom = p.includeCustomRules !== false
-    const customCount = includeCustom
-      ? allRules.filter(r => r.enabled && r.source === 'custom-md').length
-      : 0
+    // 兼容旧数据：boolean
+    const legacyBool = (p as any).includeCustomRules
+    const mode: 'all' | 'none' | 'specific' = legacyBool === false ? 'none'
+      : legacyBool === true ? 'all'
+      : (p.includeCustomRules || 'all')
+
+    let customCount = 0
+    if (mode === 'all') {
+      customCount = allRules.filter(r => r.enabled && r.source === 'custom-md').length
+    } else if (mode === 'specific') {
+      const ids = new Set(p.customRuleIds || [])
+      customCount = allRules.filter(r => r.enabled && r.source === 'custom-md' && ids.has(r.id)).length
+    }
     return {
       name: p.name,
       builtin: matched.length,

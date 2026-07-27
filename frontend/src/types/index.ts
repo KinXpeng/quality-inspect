@@ -170,8 +170,10 @@ export interface CheckProfile {
   ruleIds: string[]
   categoryFilter: RuleCategory[]
   severityFilter: Severity[]
-  /** 是否同时应用所有已启用的自定义 MD 规则（仅与 category/severity 过滤组合生效） */
-  includeCustomRules: boolean
+  /** 自定义规则应用方式：all=全部 / none=不应用 / specific=仅指定 ID */
+  includeCustomRules: 'all' | 'none' | 'specific'
+  /** 当 includeCustomRules=specific 时生效，指定要应用的自定义规则 ID */
+  customRuleIds: string[]
   createdAt: string
 }
 
