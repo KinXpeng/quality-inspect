@@ -844,13 +844,13 @@ function ToggleSwitch({ checked, onChange }: { checked: boolean; onChange: () =>
     <button
       onClick={onChange}
       className={clsx(
-        'relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-all duration-200',
+        'relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors duration-200',
         checked ? 'bg-brand-600 shadow-sm shadow-brand-500/30' : 'bg-surface-300 dark:bg-surface-600'
       )}
     >
       <span className={clsx(
-        'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-all duration-200',
-        checked ? 'translate-x-4.5' : 'translate-x-1'
+        'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform duration-200',
+        checked ? 'translate-x-[18px]' : 'translate-x-1'
       )} />
     </button>
   )
