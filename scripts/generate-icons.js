@@ -20,16 +20,21 @@ const IMAGES_DIR = path.join(ROOT, 'frontend', 'src', 'assets', 'images');
 const SOURCE = path.join(IMAGES_DIR, 'logo.png');
 const ICO_OUT = path.join(IMAGES_DIR, 'logo.ico');
 const ICNS_OUT = path.join(IMAGES_DIR, 'logo.icns');
+const DOCK_PNG_OUT = path.join(IMAGES_DIR, 'logo-dock.png');
 
 /**
  * 将图片 resize 到目标尺寸，保持宽高比并居中（类似 sharp 的 fit: 'contain'）。
  * 透明背景 + 居中放置，确保非正方形原图也能正确处理。
+ *
+ * @param {number} [contentScale=1.0] 内容占画布的比例（0-1），
+ *   macOS Dock 图标建议 0.82（四周留 18% padding），Windows 建议 1.0。
  */
-async function resizeContain(src, targetSize) {
+async function resizeContain(src, targetSize, contentScale = 1.0) {
   const image = await Jimp.read(src);
   const w = image.bitmap.width;
   const h = image.bitmap.height;
-  const scale = Math.min(targetSize / w, targetSize / h);
+  const contentSize = Math.round(targetSize * contentScale);
+  const scale = Math.min(contentSize / w, contentSize / h);
   const newW = Math.max(1, Math.round(w * scale));
   const newH = Math.max(1, Math.round(h * scale));
 
@@ -46,7 +51,7 @@ async function resizeContain(src, targetSize) {
 }
 
 // ================================================================
-// 生成 .ico（多尺寸 Windows 图标）
+// 生成 .ico（多尺寸 Windows 图标，无 padding 填满画布）
 // ================================================================
 async function generateIco() {
   const sizes = [16, 32, 48, 64, 96, 128, 256];
@@ -54,7 +59,7 @@ async function generateIco() {
   console.log('[generate-icons] Creating .ico with sizes:', sizes.join(', '));
 
   const pngBuffers = await Promise.all(
-    sizes.map((size) => resizeContain(SOURCE, size))
+    sizes.map((size) => resizeContain(SOURCE, size, 1.0))
   );
 
   const icoBuffer = await toIco(pngBuffers);
@@ -63,7 +68,7 @@ async function generateIco() {
 }
 
 // ================================================================
-// 生成 .icns（macOS 图标容器）
+// 生成 .icns（macOS 图标容器，内容缩放到 82% 留出 Dock padding）
 // ================================================================
 // ICNS 文件结构：
 //   4 bytes   魔数 "icns"
@@ -88,12 +93,15 @@ function writeUint32BE(buf, offset, value) {
 }
 
 async function generateIcns() {
-  console.log('[generate-icons] Creating .icns...');
+  console.log('[generate-icons] Creating .icns (with 18% padding for Dock)...');
+
+  // macOS Dock 图标视觉安全区域约为 82%，四周留白让图标与其他 App 对齐
+  const contentScale = 0.82;
 
   // 生成所有尺寸的 PNG
   const entries = await Promise.all(
     ICNS_ENTRIES.map(async ({ type, size }) => {
-      const data = await resizeContain(SOURCE, size);
+      const data = await resizeContain(SOURCE, size, contentScale);
       return { type, data };
     })
   );
@@ -123,6 +131,16 @@ async function generateIcns() {
 }
 
 // ================================================================
+// 生成 logo-dock.png（开发模式 macOS Dock 专用，带 padding）
+// ================================================================
+async function generateDockPng() {
+  console.log('[generate-icons] Creating logo-dock.png (512x512, 18% padding for Dock)...');
+  const data = await resizeContain(SOURCE, 512, 0.82);
+  fs.writeFileSync(DOCK_PNG_OUT, data);
+  console.log(`[generate-icons]   -> ${DOCK_PNG_OUT} (${(data.length / 1024).toFixed(0)} KB)`);
+}
+
+// ================================================================
 // Main
 // ================================================================
 async function main() {
@@ -135,6 +153,7 @@ async function main() {
 
   await generateIco();
   await generateIcns();
+  await generateDockPng();
 
   console.log('[generate-icons] Done.');
 }

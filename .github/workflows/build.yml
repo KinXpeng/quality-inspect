@@ -27,8 +27,8 @@ jobs:
             artifact_name: quality-inspect-win-x64
             artifact_pattern: 'dist-electron/*.exe'
 
-          # macOS x64 (Intel) → 在 GitHub 的 Intel runner 上构建 DMG
-          - os: macos-13
+          # macOS x64 (Intel) → 在 ARM64 runner 上交叉编译 DMG
+          - os: macos-latest
             platform: mac
             goarch: amd64
             goos: darwin

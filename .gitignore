@@ -47,6 +47,7 @@ backend/bin/
 # === Generated icon files (auto-generated from logo.png during build) ===
 frontend/src/assets/images/logo.ico
 frontend/src/assets/images/logo.icns
+frontend/src/assets/images/logo-dock.png
 
 # === Tracked files (explicitly NOT ignored) ===
 # 空 schema 模板 — 包含数据库表结构但无任何用户数据，可以提交到 git

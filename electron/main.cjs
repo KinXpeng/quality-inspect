@@ -174,6 +174,11 @@ function waitForBackend(maxAttempts = 60) {
 function resolveIconPath() {
 	// 开发环境：从源码目录读取 logo
 	if (isDev) {
+		// macOS 开发模式优先使用带 padding 的 Dock 专用图标
+		if (process.platform === 'darwin') {
+			const dockPng = path.join(__dirname, '..', 'frontend', 'src', 'assets', 'images', 'logo-dock.png')
+			try { if (fs.existsSync(dockPng)) return dockPng } catch (_) {}
+		}
 		return path.join(__dirname, '..', 'frontend', 'src', 'assets', 'images', 'logo.png')
 	}
 	// 生产环境：extraResources 已将 logo.png 和 logo.ico 打包到 resources/ 目录
@@ -228,6 +233,11 @@ function createWindow() {
 		},
 		autoHideMenuBar: true
 	})
+
+	// 设置 macOS Dock 栏图标（BrowserWindow.icon 不作用于 macOS Dock）
+	if (process.platform === 'darwin' && iconPath && app.dock) {
+		app.dock.setIcon(iconPath)
+	}
 
 	// 在工作区（排除菜单栏和 Dock）内居中
 	const workArea = screen.getPrimaryDisplay().workArea
