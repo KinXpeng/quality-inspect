@@ -37,8 +37,6 @@ const NAV_GROUPS = [
   },
 ]
 
-const ALL_ITEMS = NAV_GROUPS.flatMap(g => g.items)
-
 export default function Layout({ children }: { children: ReactNode }) {
   const sidebarOpen = useStore(s => s.sidebarOpen)
   const toggleSidebar = useStore(s => s.toggleSidebar)
@@ -53,11 +51,6 @@ export default function Layout({ children }: { children: ReactNode }) {
       contentScrollRef.current.scrollTo({ top: 0, behavior: 'auto' })
     }
   }, [location.pathname])
-
-  const currentLabel = ALL_ITEMS.find(i => {
-    if (i.to === '/') return location.pathname === '/'
-    return location.pathname.startsWith(i.to)
-  })?.label || 'QI'
 
   const theme = useStore(s => s.theme)
   const setTheme = useStore(s => s.setTheme)
@@ -244,12 +237,7 @@ export default function Layout({ children }: { children: ReactNode }) {
 
       {/* 主内容 */}
       <main className="flex-1 flex flex-col overflow-hidden bg-surface-50 dark:bg-surface-950 bg-grid">
-        <header className="h-16 flex items-center justify-between px-6 flex-shrink-0 z-10 bg-transparent">
-          <div className="flex items-center gap-2.5">
-            <span className="text-[13px] font-semibold text-surface-700 dark:text-surface-200">
-              {currentLabel}
-            </span>
-          </div>
+        <header className="h-11 flex items-center justify-end px-6 flex-shrink-0 z-10 bg-transparent">
           <div className="flex items-center gap-3">
             <div className={clsx(
               'flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border',
