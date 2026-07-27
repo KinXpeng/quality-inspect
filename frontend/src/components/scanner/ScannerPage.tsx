@@ -1,15 +1,17 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
+import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
 import {
   Search, Zap, Loader2, CheckCircle2, AlertCircle, ChevronDown,
   ChevronRight, ShieldCheck, Gauge, Atom, Component, FolderOpen,
-  CheckSquare, Square, Layers, FileCode, X, AlertTriangle, Sparkles,
+  CheckSquare, Square, Layers, FileCode, X, AlertTriangle, Sparkles, ListFilter, Check,
 } from 'lucide-react'
 import clsx from 'clsx'
 import Modal from '../common/Modal'
 import { TechEmptyState } from '../common'
 import {
   RULE_CATEGORY_LABELS,
+  type CheckProfile,
   type RuleCategory, type Severity,
 } from '../../types'
 
@@ -46,6 +48,115 @@ const FRAMEWORK_LABELS: Record<string, string> = {
   svelte: 'Svelte',
   miniprogram: '小程序',
   unknown: '未知',
+}
+
+/* ============================================================
+   自定义方案下拉 —— 替代浏览器原生 <select>
+   ============================================================ */
+function ProfileSelect({
+  profiles, value, onChange,
+}: {
+  profiles: CheckProfile[]
+  value: string
+  onChange: (id: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [open])
+
+  const current = value ? profiles.find(p => p.id === value) : null
+  const label = current?.name ?? '不使用检查方案（手动选择规则）'
+
+  return (
+    <div ref={ref} className="relative flex-1 min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen(o => !o)}
+        className={clsx(
+          'w-full flex items-center gap-2 px-3.5 h-10 rounded-lg text-sm text-left',
+          'bg-white dark:bg-surface-900 border border-surface-200 dark:border-surface-800',
+          'hover:border-surface-300 dark:hover:border-surface-600',
+          'focus:outline-none focus:border-brand-400 focus:ring-[3px] focus:ring-brand-100',
+          'transition-all duration-150',
+          current && 'border-brand-300 dark:border-brand-500/40',
+        )}
+      >
+        <Layers size={15} className="text-surface-400 flex-shrink-0 dark:text-surface-500" />
+        <span className={clsx('flex-1 truncate', current ? 'text-surface-800 dark:text-surface-200' : 'text-surface-400 dark:text-surface-500')}>
+          {label}
+        </span>
+        {current && (
+          <span className="text-[10px] font-mono text-surface-400 dark:text-surface-500 flex-shrink-0">
+            {current.categoryFilter.length}类 · {current.severityFilter.length}级
+          </span>
+        )}
+        <ChevronDown size={15} className={clsx('text-surface-400 flex-shrink-0 transition-transform duration-200', open && 'rotate-180')} />
+      </button>
+
+      {open && (
+        <div className="absolute z-50 left-0 right-0 top-full mt-1.5 rounded-lg overflow-hidden border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-900 shadow-xl shadow-surface-900/10 dark:shadow-black/30 animate-fade-in">
+          <div className="max-h-72 overflow-y-auto py-1">
+            <button
+              type="button"
+              onClick={() => { onChange(''); setOpen(false) }}
+              className={clsx(
+                'w-full flex items-center gap-2.5 px-3 py-2 text-sm text-left transition-colors',
+                !value
+                  ? 'bg-brand-50/80 text-brand-700 dark:bg-brand-500/15 dark:text-brand-400'
+                  : 'text-surface-600 dark:text-surface-300 hover:bg-surface-50 dark:hover:bg-surface-800'
+              )}
+            >
+              <div className={clsx('w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0',
+                !value ? 'border-brand-500 bg-brand-500' : 'border-surface-300 dark:border-surface-600')}>
+                {!value && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+              </div>
+              <span className="flex-1">不使用检查方案（手动选择规则）</span>
+            </button>
+            {profiles.length === 0 ? (
+              <div className="px-3 py-3 text-xs text-surface-400 text-center dark:text-surface-500">
+                暂无检查方案，请到规则管理创建
+              </div>
+            ) : profiles.map(p => {
+              const active = value === p.id
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => { onChange(p.id); setOpen(false) }}
+                  className={clsx(
+                    'w-full flex items-center gap-2.5 px-3 py-2 text-sm text-left transition-colors',
+                    active
+                      ? 'bg-brand-50/80 text-brand-700 dark:bg-brand-500/15 dark:text-brand-400'
+                      : 'text-surface-700 dark:text-surface-300 hover:bg-surface-50 dark:hover:bg-surface-800'
+                  )}
+                >
+                  <div className={clsx('w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0',
+                    active ? 'border-brand-500 bg-brand-500' : 'border-surface-300 dark:border-surface-600')}>
+                    {active && <Check size={10} className="text-white" strokeWidth={3} />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="truncate font-medium">{p.name}</div>
+                    {p.description && <div className="text-[11px] text-surface-400 dark:text-surface-500 truncate mt-0.5">{p.description}</div>}
+                  </div>
+                  <span className="text-[10px] font-mono text-surface-400 dark:text-surface-500 flex-shrink-0">
+                    {p.categoryFilter.length || '全'}类 · {p.severityFilter.length || '全'}级
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default function ScannerPage() {
@@ -143,6 +254,31 @@ export default function ScannerPage() {
       errors: selected.filter(r => r.severity === 'error').length,
     }
   }, [allRules, selectedRuleIds])
+
+  // 方案统计：若选中了方案，按其筛选条件预估应用规则数（前端只做粗略统计）
+  const profileStats = useMemo(() => {
+    if (!selectedProfileId) return null
+    const p = profiles.find(pp => pp.id === selectedProfileId)
+    if (!p) return null
+    const matched = allRules.filter(r => {
+      if (!r.enabled) return false
+      if (r.source !== 'builtin') return false
+      if (p.categoryFilter.length > 0 && !p.categoryFilter.includes(r.category)) return false
+      if (p.severityFilter.length > 0 && !p.severityFilter.includes(r.severity)) return false
+      return true
+    })
+    const includeCustom = p.includeCustomRules !== false
+    const customCount = includeCustom
+      ? allRules.filter(r => r.enabled && r.source === 'custom-md').length
+      : 0
+    return {
+      name: p.name,
+      builtin: matched.length,
+      custom: customCount,
+      total: matched.length + customCount,
+      hasFilter: p.categoryFilter.length > 0 || p.severityFilter.length > 0,
+    }
+  }, [selectedProfileId, profiles, allRules])
 
   const handleScan = () => {
     if (!project) return
@@ -456,37 +592,49 @@ export default function ScannerPage() {
       </div>
 
       {/* Profile selector + scan button */}
-      <div className="card p-4 flex items-center gap-4">
-        <div className="flex-1 flex items-center gap-2">
-          <Layers size={18} className="text-surface-400 flex-shrink-0 dark:text-surface-500" />
-          <select
-            value={selectedProfileId}
-            onChange={e => setSelectedProfileId(e.target.value)}
-            className="input flex-1"
-          >
-            <option value="">不使用检查方案（手动选择规则）</option>
-            {profiles.map(p => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
+      <div className="card p-4 flex items-center gap-4 flex-wrap">
+        <div className="flex items-center gap-2 flex-1 min-w-[280px]">
+          <ProfileSelect profiles={profiles} value={selectedProfileId} onChange={setSelectedProfileId} />
         </div>
-        <div className="flex items-center gap-3">
-          {/* 规则来源统计 */}
-          <div className="flex items-center gap-2 text-xs">
-            <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
-              <span className="font-semibold text-brand-600 dark:text-brand-400">{selectedRulesBreakdown.builtin}</span>
-              内置
-            </span>
-            {selectedRulesBreakdown.custom > 0 && (
-              <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
-                <span className="font-semibold text-purple-600 dark:text-purple-400">{selectedRulesBreakdown.custom}</span>
-                自定义
-              </span>
+        <div className="flex items-center gap-3 flex-shrink-0 flex-wrap">
+          {/* 规则来源统计 —— 选方案时按方案统计，否则按手动选择统计 */}
+          <div className="flex items-center gap-2 text-xs whitespace-nowrap px-3 py-1.5 rounded-lg bg-surface-50 dark:bg-surface-800/60 border border-surface-100 dark:border-surface-700/50">
+            <ListFilter size={12} className="text-surface-400 dark:text-surface-500" />
+            {profileStats ? (
+              <>
+                <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                  <span className="font-semibold text-brand-600 dark:text-brand-400 tabular-nums">{profileStats.builtin}</span>
+                  内置
+                </span>
+                {profileStats.custom > 0 && (
+                  <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                    <span className="font-semibold text-purple-600 dark:text-purple-400 tabular-nums">{profileStats.custom}</span>
+                    自定义
+                  </span>
+                )}
+                <span className="text-surface-300 dark:text-surface-600">|</span>
+                <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                  共 <span className="font-semibold text-surface-700 dark:text-surface-200 tabular-nums">{profileStats.total}</span> 条
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                  <span className="font-semibold text-brand-600 dark:text-brand-400 tabular-nums">{selectedRulesBreakdown.builtin}</span>
+                  内置
+                </span>
+                {selectedRulesBreakdown.custom > 0 && (
+                  <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                    <span className="font-semibold text-purple-600 dark:text-purple-400 tabular-nums">{selectedRulesBreakdown.custom}</span>
+                    自定义
+                  </span>
+                )}
+                <span className="text-surface-300 dark:text-surface-600">|</span>
+                <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                  共 <span className="font-semibold text-surface-700 dark:text-surface-200 tabular-nums">{selectedRulesBreakdown.total}</span> 条
+                </span>
+              </>
             )}
-            <span className="text-surface-300 dark:text-surface-600">|</span>
-            <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
-              共 <span className="font-semibold text-surface-700 dark:text-surface-200">{selectedRulesBreakdown.total}</span> 条
-            </span>
           </div>
 
           {/* AI 模式标识（统一为 AI 智能扫描） */}

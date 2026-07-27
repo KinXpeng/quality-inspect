@@ -170,6 +170,8 @@ export interface CheckProfile {
   ruleIds: string[]
   categoryFilter: RuleCategory[]
   severityFilter: Severity[]
+  /** 是否同时应用所有已启用的自定义 MD 规则（仅与 category/severity 过滤组合生效） */
+  includeCustomRules: boolean
   createdAt: string
 }
 

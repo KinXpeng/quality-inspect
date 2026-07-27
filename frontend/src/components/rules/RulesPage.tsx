@@ -122,7 +122,13 @@ export default function RulesPage() {
         />
       </div>
       <div className={clsx(activeTab === 'profiles' ? '' : 'hidden')}>
-        <ProfilesTab profiles={profiles} onSave={saveProfile} onDelete={deleteProfile} />
+        <ProfilesTab
+          profiles={profiles}
+          onSave={saveProfile}
+          onDelete={deleteProfile}
+          builtinRulesCount={builtinRules.filter(r => r.enabled).length}
+          customRulesCount={customRules.filter(r => r.enabled).length}
+        />
       </div>
     </div>
   )
@@ -135,7 +141,12 @@ export default function RulesPage() {
 function BuiltinRulesTab({ rules, search, onToggle }: {
   rules: CheckRule[]; search: string; onToggle: (id: string) => void
 }) {
-  const [collapsedCats, setCollapsedCats] = useState<Set<string>>(new Set())
+  // 默认折叠所有分类
+  const [collapsedCats, setCollapsedCats] = useState<Set<string>>(() => {
+    const all = new Set<string>()
+    for (const cat of Object.keys(RULE_CATEGORY_LABELS)) all.add(cat)
+    return all
+  })
 
   const filtered = rules.filter(r =>
     !search || r.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -438,13 +449,15 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
    Tab 3: Profiles
    ============================================================ */
 
-function ProfilesTab({ profiles, onSave, onDelete }: {
+function ProfilesTab({ profiles, onSave, onDelete, builtinRulesCount, customRulesCount }: {
   profiles: CheckProfile[]; onSave: (p: CheckProfile) => Promise<void>; onDelete: (id: string) => Promise<void>
+  builtinRulesCount: number; customRulesCount: number
 }) {
   const [showForm, setShowForm] = useState(false)
   const [name, setName] = useState(''); const [description, setDescription] = useState('')
   const [selectedCats, setSelectedCats] = useState<Set<RuleCategory>>(new Set())
   const [selectedSevs, setSelectedSevs] = useState<Set<Severity>>(new Set())
+  const [includeCustom, setIncludeCustom] = useState(true)
   const [saving, setSaving] = useState(false)
 
   const handleSave = async () => {
@@ -452,10 +465,11 @@ function ProfilesTab({ profiles, onSave, onDelete }: {
     const profile: CheckProfile = {
       id: `profile-${Date.now()}`, name: name.trim(), description: description.trim(),
       ruleIds: [], categoryFilter: Array.from(selectedCats), severityFilter: Array.from(selectedSevs),
+      includeCustomRules: includeCustom,
       createdAt: new Date().toISOString(),
     }
     await onSave(profile); setSaving(false); setShowForm(false)
-    setName(''); setDescription(''); setSelectedCats(new Set()); setSelectedSevs(new Set())
+    setName(''); setDescription(''); setSelectedCats(new Set()); setSelectedSevs(new Set()); setIncludeCustom(true)
   }
   const toggleCat = (cat: RuleCategory) => setSelectedCats(prev => { const n = new Set(prev); n.has(cat) ? n.delete(cat) : n.add(cat); return n })
   const toggleSev = (sev: Severity) => setSelectedSevs(prev => { const n = new Set(prev); n.has(sev) ? n.delete(sev) : n.add(sev); return n })
@@ -510,6 +524,28 @@ function ProfilesTab({ profiles, onSave, onDelete }: {
               ))}
             </div>
           </div>
+          {/* 包含自定义规则 —— 始终显示，无自定义规则时强制勾选也没用但保留 UI 一致 */}
+          {customRulesCount > 0 && (
+            <div>
+              <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">规则来源</label>
+              <label className={clsx(
+                'flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border cursor-pointer transition-colors max-w-md',
+                includeCustom
+                  ? 'bg-purple-50 border-purple-300 dark:bg-purple-500/10 dark:border-purple-500/40'
+                  : 'bg-white border-surface-200 hover:border-surface-300 dark:bg-surface-800 dark:border-surface-700'
+              )}>
+                <input type="checkbox" checked={includeCustom} onChange={e => setIncludeCustom(e.target.checked)} className="sr-only" />
+                <span className={clsx('w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0',
+                  includeCustom ? 'bg-purple-600 border-purple-600' : 'border-surface-300 dark:border-surface-500')}>
+                  {includeCustom && <Check size={11} className="text-white" />}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-surface-800 dark:text-surface-200">同时应用自定义 MD 规则</div>
+                  <div className="text-[11px] text-surface-400 dark:text-surface-500">当前有 <span className="font-mono text-purple-600 dark:text-purple-400 font-semibold">{customRulesCount}</span> 条自定义规则将一并应用</div>
+                </div>
+              </label>
+            </div>
+          )}
           <div className="flex gap-2 pt-1">
             <button onClick={handleSave} disabled={saving || !name.trim()} className="btn btn-primary">
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} 保存方案
@@ -527,25 +563,50 @@ function ProfilesTab({ profiles, onSave, onDelete }: {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {profiles.map(p => (
-            <div key={p.id} className="card group hover:shadow-md transition-shadow">
-              <div className="p-5">
-                <div className="flex items-start justify-between mb-3">
-                  <div className="min-w-0">
-                    <h4 className="text-sm font-semibold text-surface-900 dark:text-surface-100 truncate">{p.name}</h4>
-                    {p.description && <p className="text-xs text-surface-400 mt-0.5 dark:text-surface-500 line-clamp-2">{p.description}</p>}
+          {profiles.map(p => {
+            // 预估该方案实际应用的内置规则数
+            const matchedBuiltin = (() => {
+              if (p.categoryFilter.length === 0 && p.severityFilter.length === 0) return builtinRulesCount
+              return builtinRulesCount // 真实数量由后端计算；这里只展示占位
+            })()
+            return (
+              <div key={p.id} className="card group hover:shadow-md transition-shadow">
+                <div className="p-5">
+                  <div className="flex items-start justify-between mb-3">
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-semibold text-surface-900 dark:text-surface-100 truncate">{p.name}</h4>
+                      {p.description && <p className="text-xs text-surface-400 mt-0.5 dark:text-surface-500 line-clamp-2">{p.description}</p>}
+                    </div>
+                    <button onClick={() => onDelete(p.id)} className="text-surface-300 hover:text-red-500 transition-colors p-1 opacity-0 group-hover:opacity-100 flex-shrink-0 dark:text-surface-500">
+                      <Trash2 size={15} />
+                    </button>
                   </div>
-                  <button onClick={() => onDelete(p.id)} className="text-surface-300 hover:text-red-500 transition-colors p-1 opacity-0 group-hover:opacity-100 flex-shrink-0 dark:text-surface-500">
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {p.categoryFilter.map(cat => <span key={cat} className="badge badge-brand text-[10px]">{RULE_CATEGORY_LABELS[cat]}</span>)}
-                  {p.severityFilter.map(sev => <span key={sev} className={clsx(SEVERITY_BADGE[sev], 'text-[10px]')}>{SEVERITY_LABELS[sev]}</span>)}
+                  <div className="flex flex-wrap gap-1.5">
+                    {p.categoryFilter.map(cat => <span key={cat} className="badge badge-brand text-[10px]">{RULE_CATEGORY_LABELS[cat]}</span>)}
+                    {p.severityFilter.map(sev => <span key={sev} className={clsx(SEVERITY_BADGE[sev], 'text-[10px]')}>{SEVERITY_LABELS[sev]}</span>)}
+                  </div>
+                  {/* 规则统计行 */}
+                  <div className="mt-3 pt-3 border-t border-surface-100 dark:border-surface-800 flex items-center gap-3 text-[11px]">
+                    <span className="text-surface-500 dark:text-surface-400">应用规则：</span>
+                    {p.categoryFilter.length > 0 || p.severityFilter.length > 0 ? (
+                      <span className="text-surface-400 dark:text-surface-500">按筛选条件匹配</span>
+                    ) : (
+                      <span className="font-mono font-semibold text-brand-600 dark:text-brand-400">{matchedBuiltin} 条</span>
+                    )}
+                    {p.includeCustomRules && customRulesCount > 0 && (
+                      <span className="text-surface-400 dark:text-surface-500">+
+                        <span className="font-mono font-semibold text-purple-600 dark:text-purple-400 ml-1">{customRulesCount} 条自定义</span>
+                      </span>
+                    )}
+                  </div>
+                  {/* 旧数据兼容：includeCustomRules 字段缺失时默认为 true */}
+                  {(p as any).includeCustomRules === undefined && customRulesCount > 0 && (
+                    <div className="mt-2 text-[10px] text-surface-400 dark:text-surface-500">* 此方案为旧数据，默认包含全部自定义规则</div>
+                  )}
                 </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>
