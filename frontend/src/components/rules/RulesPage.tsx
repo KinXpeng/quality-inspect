@@ -1,9 +1,10 @@
 import { useEffect, useState, useRef, useMemo } from 'react'
 import { useStore } from '../../store'
 import * as api from '../../services/api'
+import Modal from '../common/Modal'
 import {
   ShieldCheck, FileText, Layers, Search, ChevronDown, ChevronRight,
-  Upload, Trash2, Plus, X, Check, Loader2, FileCode, Calendar, Sparkles,
+  Upload, Trash2, Plus, X, Check, Loader2, FileCode, Calendar, Sparkles, BookOpen, Copy,
 } from 'lucide-react'
 import clsx from 'clsx'
 import {
@@ -267,6 +268,8 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
   // 行内重命名
   const [editingDocId, setEditingDocId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
+  // 示例弹窗
+  const [showExample, setShowExample] = useState(false)
 
   useEffect(() => {
     if (!uploading) { setElapsed(0); return }
@@ -379,9 +382,19 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
                   <Upload size={15} className="text-brand-600 dark:text-brand-400" />
                 </div>
                 <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-100">上传 MD 规则文档</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowExample(true)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-brand-600 dark:text-brand-400 bg-brand-50/60 dark:bg-brand-500/10 hover:bg-brand-100/80 dark:hover:bg-brand-500/20 border border-brand-200/60 dark:border-brand-500/30 transition-colors"
+                >
+                  <BookOpen size={11} />
+                  查看示例与规范
+                </button>
               </div>
               <p className="text-xs text-surface-400 dark:text-surface-500 ml-10">
-                支持 Markdown 格式，最大 5 MB · {useAI ? 'AI 智能优化，大于 1 MB 自动分块' : '系统自动解析为可执行规则'}
+                {useAI
+                  ? 'AI 智能优化，大于 1 MB 自动分块'
+                  : '非 AI 模式下，按 ## 规则标题 + 字段列表（匹配文件/匹配模式/分类/等级/修复建议）解析'}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -531,7 +544,178 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
           </div>
         )}
       </div>
+
+      {/* MD 规范示例弹窗 */}
+      <MdSpecModal open={showExample} onClose={() => setShowExample(false)} />
     </div>
+  )
+}
+
+/* ============================================================
+   MD 规范示例弹窗
+   ============================================================ */
+
+const MD_SPEC_SAMPLE = `# 前端代码质量检查规则
+
+> 按照以下格式编写 Markdown 文档，上传后系统会按"## 规则标题 + 字段列表"自动解析为可执行规则。
+> 字段名支持中英文别名，大小写不敏感；省略字段时使用默认值。
+
+## [ERROR] MD-001: 禁止使用 console.log
+
+- **匹配文件**: *.tsx, *.jsx, *.ts, *.js, *.vue
+- **匹配模式**: console\\.(log|debug|info)\\s*\\(
+- **分类**: quality
+- **等级**: error
+- **说明**: 生产代码中不应使用 console.log，应使用统一的日志工具
+- **修复建议**: 移除 console.log 或替换为项目统一的 logger
+
+错误示例：
+\`\`\`javascript
+console.log("debug info");
+console.debug("test");
+\`\`\`
+
+正确示例：
+\`\`\`javascript
+logger.debug("debug info");
+\`\`\`
+
+## [WARNING] MD-002: 禁止使用 var 声明变量
+
+- **匹配文件**: *.tsx, *.jsx, *.ts, *.js, *.vue
+- **匹配模式**: \\bvar\\s+
+- **分类**: quality
+- **等级**: warning
+- **说明**: 使用 let 或 const 替代 var，避免变量提升导致的问题
+- **修复建议**: 将 var 替换为 let（可变变量）或 const（不可变变量）
+
+错误示例：
+\`\`\`javascript
+var count = 0;
+var name = "test";
+\`\`\`
+
+正确示例：
+\`\`\`javascript
+let count = 0;
+const name = "test";
+\`\`\`
+
+## [INFO] MD-003: 检测硬编码密码
+
+- **匹配文件**: *.ts, *.js
+- **匹配模式**: (password|secret|token)\\s*[:=]\\s*['"][^'"]+['"]
+- **分类**: security
+- **等级**: error
+- **说明**: 禁止在源码中硬编码密码、令牌等敏感信息
+- **修复建议**: 将敏感信息移至环境变量或配置中心
+`
+
+function MdSpecModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [copied, setCopied] = useState(false)
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(MD_SPEC_SAMPLE)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      // ignore
+    }
+  }
+  return (
+    <Modal open={open} onClose={onClose}>
+      <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-2xl max-h-[85vh] flex flex-col animate-scale-in overflow-hidden">
+        <div className="h-1 bg-gradient-to-r from-brand-400 via-brand-500 to-cyber-400" />
+        <div className="px-6 py-4 flex items-center justify-between border-b border-surface-200 dark:border-surface-800">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-brand-50 dark:bg-brand-900/30 flex items-center justify-center">
+              <BookOpen size={15} className="text-brand-600 dark:text-brand-400" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-surface-900 dark:text-surface-100">MD 规则文档规范</h3>
+              <p className="text-[11px] text-surface-500 dark:text-surface-400">非 AI 模式按以下格式解析规则</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="text-surface-400 hover:text-surface-600 dark:text-surface-500 dark:hover:text-surface-300">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="px-6 py-4 overflow-y-auto flex-1 space-y-4">
+          {/* 解析规则说明 */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800/60 border border-surface-100 dark:border-surface-700/50">
+              <div className="text-xs font-semibold text-surface-700 dark:text-surface-300 mb-1.5">① 规则标题</div>
+              <div className="text-[11px] text-surface-500 dark:text-surface-400 leading-relaxed">
+                二级或三级标题 <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">##</code>，可选前缀
+                <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">[ERROR]</code>
+                / <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">MD-001</code>：
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800/60 border border-surface-100 dark:border-surface-700/50">
+              <div className="text-xs font-semibold text-surface-700 dark:text-surface-300 mb-1.5">② 字段列表</div>
+              <div className="text-[11px] text-surface-500 dark:text-surface-400 leading-relaxed">
+                每行一个字段：<code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">- 字段: 值</code>，
+                支持中英文别名（如 匹配模式 / pattern）
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800/60 border border-surface-100 dark:border-surface-700/50">
+              <div className="text-xs font-semibold text-surface-700 dark:text-surface-300 mb-1.5">③ 代码块示例</div>
+              <div className="text-[11px] text-surface-500 dark:text-surface-400 leading-relaxed">
+                使用 <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">\`\`\`</code> 包裹错误示例 / 正确示例，会被提取为 bad/good example
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800/60 border border-surface-100 dark:border-surface-700/50">
+              <div className="text-xs font-semibold text-surface-700 dark:text-surface-300 mb-1.5">④ 默认值</div>
+              <div className="text-[11px] text-surface-500 dark:text-surface-400 leading-relaxed">
+                省略 <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">等级</code> 默认 warning；
+                省略 <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">分类</code> 默认 quality
+              </div>
+            </div>
+          </div>
+
+          {/* 字段别名速查表 */}
+          <div className="rounded-lg border border-surface-200 dark:border-surface-700 overflow-hidden">
+            <div className="px-3 py-2 bg-surface-50 dark:bg-surface-800/60 text-xs font-semibold text-surface-700 dark:text-surface-300">字段别名速查</div>
+            <table className="w-full text-[11px]">
+              <tbody className="divide-y divide-surface-100 dark:divide-surface-800">
+                {[
+                  { name: '匹配模式', aliases: '匹配模式 / pattern / regex / 正则' },
+                  { name: '匹配文件', aliases: '匹配文件 / files / 适用文件 / 检查文件' },
+                  { name: '分类',     aliases: '分类 / category / 类型 / 类别（可填中文：html、css、js、react、vue、安全、工程化、质量）' },
+                  { name: '等级',     aliases: '等级 / severity / 级别 / 严重性（error / warning / info / hint 或 错误/警告/提示/建议）' },
+                  { name: '说明',     aliases: '说明 / 描述 / description / desc / 详情' },
+                  { name: '修复建议', aliases: '修复建议 / suggestion / 修复 / 建议' },
+                ].map(row => (
+                  <tr key={row.name}>
+                    <td className="px-3 py-1.5 font-mono font-semibold text-brand-600 dark:text-brand-400 w-20 align-top">{row.name}</td>
+                    <td className="px-3 py-1.5 text-surface-500 dark:text-surface-400">{row.aliases}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* 示例 MD 文档 */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <div className="text-xs font-semibold text-surface-700 dark:text-surface-300">示例 MD 文档（可复制后修改上传）</div>
+              <button onClick={handleCopy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-brand-600 dark:text-brand-400 hover:bg-brand-50 dark:hover:bg-brand-500/10 border border-brand-200/60 dark:border-brand-500/30 transition-colors">
+                {copied ? <><Check size={11} /> 已复制</> : <><Copy size={11} /> 复制示例</>}
+              </button>
+            </div>
+            <pre className="rounded-lg bg-surface-950 dark:bg-surface-950 p-4 overflow-x-auto text-[11px] leading-relaxed font-mono text-surface-200 max-h-72 overflow-y-auto">
+              <code>{MD_SPEC_SAMPLE}</code>
+            </pre>
+          </div>
+        </div>
+
+        <div className="px-6 py-3 border-t border-surface-200 dark:border-surface-800 bg-surface-50/50 dark:bg-surface-800/30 flex items-center justify-between">
+          <span className="text-[11px] text-surface-400 dark:text-surface-500">解析失败时，勾选「AI 优化」可借助 AI 自动识别规则</span>
+          <button onClick={onClose} className="btn btn-secondary btn-sm">关闭</button>
+        </div>
+      </div>
+    </Modal>
   )
 }
 
