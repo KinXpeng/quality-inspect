@@ -268,7 +268,7 @@ export default function DashboardPage() {
   // ========== 项目已选但未扫描 — 空状态 ==========
   if (!scanResult) {
     return (
-      <div className="h-full flex flex-col items-center justify-center px-6 relative overflow-hidden bg-dot-matrix">
+      <div className="h-full flex flex-col items-center justify-center px-6 py-8 relative overflow-hidden bg-dot-matrix">
         <div className="absolute inset-0 pointer-events-none overflow-hidden">
           <div className="absolute -top-20 -right-20 w-[480px] h-[480px] rounded-full bg-gradient-to-br from-brand-400/8 to-transparent blur-3xl" />
           <div className="absolute -bottom-32 -left-32 w-[480px] h-[480px] rounded-full bg-gradient-to-tr from-purple-400/8 to-transparent blur-3xl" />
@@ -276,9 +276,9 @@ export default function DashboardPage() {
 
         <div className="max-w-xl w-full relative z-10">
           {/* 项目标识 */}
-          <div className="flex items-center justify-center gap-2 mb-6 text-[11px] text-surface-400 dark:text-surface-500 font-mono">
+          <div className="flex items-center justify-center gap-2 mb-6 text-[11px] text-surface-500 dark:text-surface-400 font-mono">
             <Cpu size={12} className="text-brand-500" />
-            <span>{project.name}</span>
+            <span className="text-surface-700 dark:text-surface-200 font-medium">{project.name}</span>
             <span className="text-surface-300 dark:text-surface-700">·</span>
             <span>{FRAMEWORK_LABELS[project.framework] || project.framework}</span>
             <span className="text-surface-300 dark:text-surface-700">·</span>
