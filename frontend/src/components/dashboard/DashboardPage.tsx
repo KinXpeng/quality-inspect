@@ -72,6 +72,7 @@ export default function DashboardPage() {
   const chart = useChartTheme()
   const navigate = useNavigate()
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [showAllRecords, setShowAllRecords] = useState(false)
 
   const handleViewHistory = async (scanId: string) => { await loadScanRecord(scanId); navigate('/results') }
   const handleDeleteHistory = async (e: React.MouseEvent, scanId: string) => {
@@ -218,11 +219,21 @@ export default function DashboardPage() {
                 <div className="flex items-center gap-2">
                   <Activity size={14} className="text-brand-500" />
                   <span className="text-xs font-semibold text-surface-500 uppercase tracking-wider dark:text-surface-400">Scan Records</span>
+                  <span className="text-[10px] text-surface-400 dark:text-surface-500">· 共 {allScanRecords.length} 条</span>
                 </div>
-                <Link to="/project" className="text-xs font-medium text-brand-600 hover:text-brand-700 dark:text-brand-400 dark:hover:text-brand-300 flex items-center gap-1">查看全部 <ChevronRight size={12} /></Link>
+                {allScanRecords.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllRecords(v => !v)}
+                    className="text-xs font-medium text-brand-600 hover:text-brand-700 dark:text-brand-400 dark:hover:text-brand-300 flex items-center gap-1"
+                  >
+                    {showAllRecords ? '收起' : '查看全部'}
+                    <ChevronRight size={12} className={clsx('transition-transform', showAllRecords && 'rotate-90')} />
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-left">
-                {allScanRecords.slice(0, 6).map(item => (
+                {(showAllRecords ? allScanRecords : allScanRecords.slice(0, 6)).map(item => (
                   <div key={item.id} onClick={() => handleViewHistory(item.id)}
                     className="group flex items-center justify-between p-3 rounded-xl bg-white border border-surface-200 hover:border-brand-200 dark:hover:border-brand-500/30 transition-all cursor-pointer dark:bg-surface-800 dark:border-surface-700">
                     <div className="flex items-center gap-3 min-w-0">

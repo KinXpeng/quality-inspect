@@ -605,10 +605,9 @@ export default function SettingsPage() {
       <div className="card p-5 space-y-3">
         <h3 className="text-xs font-semibold text-surface-500 dark:text-surface-400">关于 AI 检测模式</h3>
         <p className="text-xs text-surface-400 leading-relaxed dark:text-surface-500">
-          配置 AI 模型后，扫描时将首先使用正则规则快速识别潜在问题，
-          然后由 AI 对发现的问题进行智能复核，提供更精准的上下文感知分析结果。
-          AI 会结合规则描述和实际代码内容，给出具有实际意义的修复建议，
-          而不是僵硬的模板匹配。
+          配置 AI 模型后，扫描时由 AI 全程主导：先对全部文件做智能分诊，筛出值得深度审查的子集，
+          再逐文件结合规则描述与代码上下文进行智能识别，输出具体证据和修复建议。
+          全程不再依赖僵硬的正则模板匹配，避免误报与漏报。
         </p>
         <div className="text-xs text-surface-400 dark:text-surface-500 space-y-1">
           <div className="flex items-center gap-2">

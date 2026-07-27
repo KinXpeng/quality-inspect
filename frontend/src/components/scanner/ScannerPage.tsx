@@ -1016,8 +1016,8 @@ function ScanningView({ projectName }: { projectName: string }) {
 
   const phaseLabel = (phase: string) => {
     switch (phase) {
-      case 'regex': return '正则扫描'
-      case 'ai': return 'AI 复核'
+      case 'ai': return 'AI 智能扫描'
+      case 'triage': return 'AI 分诊'
       case 'init': return '准备中'
       case '': return '处理中'
       default: return phase
