@@ -4,9 +4,10 @@ import * as api from '../../services/api'
 import type { AIConfig } from '../../types'
 import {
   Settings, Cpu, Key, Globe, Wifi, CheckCircle2, AlertCircle,
-  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus, RotateCcw,
+  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus, RotateCcw, AlertTriangle, FileText, Activity, Sliders, Brain,
 } from 'lucide-react'
 import clsx from 'clsx'
+import Modal from '../common/Modal'
 
 const PROVIDERS: { id: string; label: string; icon: typeof Cpu; endpoint: string; model: string }[] = [
   { id: 'deepseek', label: 'DeepSeek', icon: Cpu, endpoint: 'https://api.deepseek.com', model: 'deepseek-v4-flash' },
@@ -71,6 +72,7 @@ export default function SettingsPage() {
   const [showKey, setShowKey] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [resetMsg, setResetMsg] = useState('')
+  const [showResetConfirm, setShowResetConfirm] = useState(false)
 
   // 模型列表
   const [modelList, setModelList] = useState<string[]>([])
@@ -663,23 +665,7 @@ export default function SettingsPage() {
             </div>
           </div>
           <button
-            onClick={async () => {
-              if (!confirm('确定要清除所有数据吗？\n\n这将删除：\n· 所有自定义规则\n· 所有扫描记录\n· 所有 AI 配置\n· 所有检查方案\n\n此操作不可撤销！')) return
-              setResetting(true)
-              setResetMsg('')
-              try {
-                await api.resetDatabase()
-                setResetMsg('数据库已重置为初始状态')
-                // 重新加载规则
-                useStore.getState().loadBuiltinRules()
-                useStore.getState().loadProfiles()
-              } catch (err) {
-                setResetMsg(err instanceof Error ? err.message : '重置失败')
-              } finally {
-                setResetting(false)
-                setTimeout(() => setResetMsg(''), 4000)
-              }
-            }}
+            onClick={() => setShowResetConfirm(true)}
             disabled={resetting}
             className="btn btn-danger btn-sm"
           >
@@ -697,6 +683,79 @@ export default function SettingsPage() {
           </div>
         )}
       </div>
+
+      {/* 重置数据库确认弹窗 */}
+      <Modal open={showResetConfirm} onClose={() => !resetting && setShowResetConfirm(false)}>
+        <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in overflow-hidden">
+          {/* 顶部红色装饰条 */}
+          <div className="h-1 bg-gradient-to-r from-red-400 via-red-500 to-orange-500" />
+          <div className="px-6 pt-5 pb-2 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-red-50 dark:bg-red-500/10 flex items-center justify-center flex-shrink-0">
+              <AlertTriangle size={20} className="text-red-600 dark:text-red-400" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-surface-900 dark:text-surface-100">重置数据库</h3>
+              <p className="text-xs text-surface-500 dark:text-surface-400">恢复为初始状态，此操作不可撤销</p>
+            </div>
+          </div>
+          <div className="px-6 pb-5 space-y-3">
+            <p className="text-sm text-surface-600 dark:text-surface-400 leading-relaxed">
+              将清除以下全部用户数据：
+            </p>
+            <div className="rounded-lg bg-red-50/60 dark:bg-red-500/5 border border-red-200/60 dark:border-red-500/20 divide-y divide-red-200/40 dark:divide-red-500/15">
+              {[
+                { icon: FileText, label: '所有自定义规则', desc: '上传的 MD 规则及分组' },
+                { icon: Activity, label: '所有扫描记录', desc: '历史扫描结果' },
+                { icon: Sliders, label: '所有检查方案', desc: 'Profiles 配置' },
+                { icon: Brain, label: '所有 AI 配置', desc: 'API Key 与模型设置' },
+              ].map(item => (
+                <div key={item.label} className="flex items-center gap-3 px-3.5 py-2.5">
+                  <item.icon size={14} className="text-red-600 dark:text-red-400 flex-shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium text-red-900 dark:text-red-300">{item.label}</div>
+                    <div className="text-[11px] text-red-700/70 dark:text-red-400/70">{item.desc}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="text-[11px] text-surface-400 dark:text-surface-500 px-1">
+              内置规则会被恢复为默认启用状态
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 px-6 py-3 border-t border-surface-100 dark:border-surface-800 bg-surface-50/50 dark:bg-surface-800/30">
+            <button
+              onClick={() => setShowResetConfirm(false)}
+              disabled={resetting}
+              className="btn btn-secondary btn-sm"
+            >
+              取消
+            </button>
+            <button
+              onClick={async () => {
+                setResetting(true)
+                setResetMsg('')
+                try {
+                  await api.resetDatabase()
+                  setResetMsg('数据库已重置为初始状态')
+                  setShowResetConfirm(false)
+                  useStore.getState().loadBuiltinRules()
+                  useStore.getState().loadProfiles()
+                } catch (err) {
+                  setResetMsg(err instanceof Error ? err.message : '重置失败')
+                } finally {
+                  setResetting(false)
+                  setTimeout(() => setResetMsg(''), 4000)
+                }
+              }}
+              disabled={resetting}
+              className="btn btn-danger btn-sm"
+            >
+              {resetting ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
+              {resetting ? '重置中…' : '确认重置'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }
