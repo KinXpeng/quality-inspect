@@ -1,16 +1,16 @@
 {
-  "name": "qcheck",
+  "name": "quality-inspect",
   "version": "1.0.0",
-  "description": "QCheck - Code Quality Inspector",
-  "author": "QCheck Team",
+  "description": "Quality Inspect - Code Quality Inspector",
+  "author": "Quality Inspect Team",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
     "dev:frontend": "cd frontend && npm run dev",
     "dev:backend": "cd backend && go run main.go",
     "build:frontend": "cd frontend && npm run build",
-    "build:backend": "cd backend && go build -o ../dist-backend/qcheck-server.exe .",
-    "build:backend:mac": "cd backend && cross-env GOOS=darwin GOARCH=amd64 go build -o ../dist-backend/qcheck-server .",
+    "build:backend": "cd backend && go build -o ../dist-backend/quality-inspect-server.exe .",
+    "build:backend:mac": "cd backend && cross-env GOOS=darwin GOARCH=amd64 go build -o ../dist-backend/quality-inspect-server .",
     "build": "npm run build:frontend && npm run build:backend",
     "generate:icons": "node scripts/generate-icons.js",
     "prebuild:win": "node scripts/clean-before-build.js",
@@ -32,7 +32,7 @@
   },
   "build": {
     "appId": "com.qcheck.app",
-    "productName": "QCheck",
+    "productName": "Quality Inspect",
     "directories": {
       "output": "dist-electron"
     },

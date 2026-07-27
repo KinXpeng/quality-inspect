@@ -26,7 +26,7 @@ function kill(names) {
 }
 
 function main() {
-  kill(['electron', 'qcheck', 'QCheck', 'app-builder']);
+  kill(['electron', 'quality-inspect-server', 'Quality Inspect', 'app-builder']);
 
   if (fs.existsSync(distElectron)) {
     fs.rmSync(distElectron, { recursive: true, force: true });

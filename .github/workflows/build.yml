@@ -24,7 +24,7 @@ jobs:
             goarch: amd64
             goos: windows
             electron_arch: x64
-            artifact_name: qcheck-win-x64
+            artifact_name: quality-inspect-win-x64
             artifact_pattern: 'dist-electron/*.exe'
 
           # macOS x64 (Intel) → 在 GitHub 的 Intel runner 上构建 DMG
@@ -33,7 +33,7 @@ jobs:
             goarch: amd64
             goos: darwin
             electron_arch: x64
-            artifact_name: qcheck-mac-x64
+            artifact_name: quality-inspect-mac-x64
             artifact_pattern: 'dist-electron/*.dmg'
 
           # macOS arm64 (Apple Silicon M1/M2/M3) → 原生 ARM64 DMG
@@ -42,7 +42,7 @@ jobs:
             goarch: arm64
             goos: darwin
             electron_arch: arm64
-            artifact_name: qcheck-mac-arm64
+            artifact_name: quality-inspect-mac-arm64
             artifact_pattern: 'dist-electron/*.dmg'
 
     runs-on: ${{ matrix.os }}
@@ -86,7 +86,7 @@ jobs:
         run: |
           mkdir -p dist-backend
           cd backend
-          go build -o ../dist-backend/qcheck-server .
+          go build -o ../dist-backend/quality-inspect-server .
         env:
           CGO_ENABLED: 0
           GOOS: ${{ matrix.goos }}

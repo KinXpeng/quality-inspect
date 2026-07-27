@@ -1,8 +1,8 @@
-# QCheck — AI 驱动的代码质量检测工具
+# Quality Inspect — AI 驱动的代码质量检测工具
 
-[![Build & Package](https://github.com/qcheck/qcheck/actions/workflows/build.yml/badge.svg)](https://github.com/qcheck/qcheck/actions/workflows/build.yml)
+[![Build & Package](https://github.com/quality-inspect/quality-inspect/actions/workflows/build.yml/badge.svg)](https://github.com/quality-inspect/quality-inspect/actions/workflows/build.yml)
 
-**QCheck** 是一款基于 AI 的桌面端代码质量检测工具。它将检查规则与AI大模型结合，通过两阶段智能扫描（文件筛选 + 逐文件深度分析）自动发现代码中的规范问题、潜在缺陷和安全隐患。
+**Quality Inspect** 是一款基于 AI 的桌面端代码质量检测工具。它将检查规则与AI大模型结合，通过两阶段智能扫描（文件筛选 + 逐文件深度分析）自动发现代码中的规范问题、潜在缺陷和安全隐患。
 
 > 🖥️ Electron + React + Go 构建，本地 SQLite 存储，AI 驱动扫描。
 
@@ -70,8 +70,8 @@
 ### 克隆项目
 
 ```bash
-git clone https://github.com/qcheck/qcheck.git
-cd qcheck
+git clone https://github.com/quality-inspect/quality-inspect.git
+cd quality-inspect
 ```
 
 ### 安装依赖
@@ -153,7 +153,7 @@ npm run electron:dev
 ## 项目结构
 
 ```
-qcheck/
+quality-inspect/
 ├── electron/                  # Electron 主进程
 │   ├── main.cjs               # 窗口管理、后端进程生命周期
 │   └── preload.cjs            # 安全的 IPC 桥接
@@ -229,12 +229,12 @@ npm run build:mac              # → dist-electron/*.dmg
 
 ## 数据存储
 
-- **规则与配置** — SQLite 本地数据库（`qcheck.db`）
+- **规则与配置** — SQLite 本地数据库（`quality-inspect.db`）
 - **扫描记录** — SQLite，含完整扫描结果 JSON
 - **AI 密钥** — 加密存储于 SQLite，API 返回时自动脱敏
 - **检查方案** — SQLite 持久化 + localStorage 缓存
 
-新用户首次运行时会从 `qcheck.db.template` 初始化空数据库，不含任何他人数据。
+新用户首次运行时会从 `quality-inspect.db.template` 初始化空数据库，不含任何他人数据。
 
 ---
 

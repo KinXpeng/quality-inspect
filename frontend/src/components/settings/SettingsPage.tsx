@@ -4,9 +4,10 @@ import * as api from '../../services/api'
 import type { AIConfig } from '../../types'
 import {
   Settings, Cpu, Key, Globe, Wifi, CheckCircle2, AlertCircle,
-  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus,
+  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus, RotateCcw, AlertTriangle, FileText, Activity, Sliders, Brain,
 } from 'lucide-react'
 import clsx from 'clsx'
+import Modal from '../common/Modal'
 
 const PROVIDERS: { id: string; label: string; icon: typeof Cpu; endpoint: string; model: string }[] = [
   { id: 'deepseek', label: 'DeepSeek', icon: Cpu, endpoint: 'https://api.deepseek.com', model: 'deepseek-v4-flash' },
@@ -58,7 +59,6 @@ export default function SettingsPage() {
     endpoint: '',
     apiKey: '',
     model: '',
-    enabled: false,
     useFullPath: false,
     maxDeepFiles: 40,
   })
@@ -69,6 +69,9 @@ export default function SettingsPage() {
   const [saveError, setSaveError] = useState('')
   const [saved, setSaved] = useState(false)
   const [showKey, setShowKey] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [resetMsg, setResetMsg] = useState('')
+  const [showResetConfirm, setShowResetConfirm] = useState(false)
 
   // 模型列表
   const [modelList, setModelList] = useState<string[]>([])
@@ -110,7 +113,6 @@ export default function SettingsPage() {
             model: savedCfg.model || (presets ? presets.model : ''),
             apiKey: savedCfg.apiKey || '',
             useFullPath: savedCfg.useFullPath || false,
-            enabled: savedCfg.enabled || false,
             maxDeepFiles: savedCfg.maxDeepFiles || 40,
           }))
         } else {
@@ -161,7 +163,6 @@ export default function SettingsPage() {
           model: saved.model,
           apiKey: saved.apiKey, // 脱敏 key，但能区分是否配过
           useFullPath: saved.useFullPath || false,
-          enabled: saved.enabled || false,
           maxDeepFiles: saved.maxDeepFiles || 40,
         })
       } else {
@@ -173,7 +174,6 @@ export default function SettingsPage() {
           model: id !== 'custom' && presets ? presets.model : '',
           apiKey: '',
           useFullPath: false,
-          enabled: false,
           maxDeepFiles: 40,
         })
       }
@@ -186,7 +186,6 @@ export default function SettingsPage() {
         model: id !== 'custom' && presets ? presets.model : '',
         apiKey: '',
         useFullPath: false,
-        enabled: false,
         maxDeepFiles: 40,
       })
     }
@@ -210,7 +209,6 @@ export default function SettingsPage() {
       model: '',
       apiKey: '',
       useFullPath: false,
-      enabled: false,
       maxDeepFiles: 40,
     })
     setAllProviderIds([...allProviderIds, name])
@@ -548,26 +546,6 @@ export default function SettingsPage() {
           />
         </div>
 
-        {/* 启用开关 */}
-        <div className="flex items-center justify-between py-2 border-t border-surface-100 dark:border-surface-800">
-          <div>
-            <div className="text-sm font-medium text-surface-700 dark:text-surface-300">启用 AI 检测</div>
-            <div className="text-xs text-surface-400 dark:text-surface-500">扫描时优先使用 AI 智能识别代码问题</div>
-          </div>
-          <button
-            onClick={() => setConfig(p => ({ ...p, enabled: !p.enabled }))}
-            className={clsx(
-              'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',
-              config.enabled ? 'bg-brand-600' : 'bg-surface-300 dark:bg-surface-600'
-            )}
-          >
-            <span className={clsx(
-              'inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform',
-              config.enabled ? 'translate-x-6' : 'translate-x-1'
-            )} />
-          </button>
-        </div>
-
         {/* 操作按钮 */}
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <button onClick={handleSave} disabled={loading} className="btn btn-primary">
@@ -627,10 +605,9 @@ export default function SettingsPage() {
       <div className="card p-5 space-y-3">
         <h3 className="text-xs font-semibold text-surface-500 dark:text-surface-400">关于 AI 检测模式</h3>
         <p className="text-xs text-surface-400 leading-relaxed dark:text-surface-500">
-          配置 AI 模型后，扫描时将首先使用正则规则快速识别潜在问题，
-          然后由 AI 对发现的问题进行智能复核，提供更精准的上下文感知分析结果。
-          AI 会结合规则描述和实际代码内容，给出具有实际意义的修复建议，
-          而不是僵硬的模板匹配。
+          配置 AI 模型后，扫描时由 AI 全程主导：先对全部文件做智能分诊，筛出值得深度审查的子集，
+          再逐文件结合规则描述与代码上下文进行智能识别，输出具体证据和修复建议。
+          全程不再依赖僵硬的正则模板匹配，避免误报与漏报。
         </p>
         <div className="text-xs text-surface-400 dark:text-surface-500 space-y-1">
           <div className="flex items-center gap-2">
@@ -647,6 +624,118 @@ export default function SettingsPage() {
           </div>
         </div>
       </div>
+
+      {/* 数据库重置 */}
+      <div className="card p-5 space-y-3 border-red-200 dark:border-red-800/40">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-red-50 dark:bg-red-500/10 flex items-center justify-center">
+              <RotateCcw size={14} className="text-red-600 dark:text-red-400" />
+            </div>
+            <div>
+              <h3 className="text-xs font-semibold text-surface-700 dark:text-surface-300">数据管理</h3>
+              <p className="text-[11px] text-surface-400 dark:text-surface-500">清除所有用户数据，恢复到初始状态</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setShowResetConfirm(true)}
+            disabled={resetting}
+            className="btn btn-danger btn-sm"
+          >
+            {resetting ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
+            重置数据库
+          </button>
+        </div>
+        {resetMsg && (
+          <div className={clsx(
+            'text-xs px-3 py-2 rounded-lg',
+            resetMsg.includes('已重置') ? 'bg-accent-50 text-accent-700 dark:bg-accent-900/30 dark:text-accent-400 border border-accent-200 dark:border-accent-700/30'
+            : 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-400 border border-red-200 dark:border-red-700/30'
+          )}>
+            {resetMsg}
+          </div>
+        )}
+      </div>
+
+      {/* 重置数据库确认弹窗 */}
+      <Modal open={showResetConfirm} onClose={() => !resetting && setShowResetConfirm(false)}>
+        <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in overflow-hidden">
+          {/* 顶部红色装饰条 */}
+          <div className="h-1 bg-gradient-to-r from-red-400 via-red-500 to-orange-500" />
+          <div className="px-6 pt-5 pb-2 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-red-50 dark:bg-red-500/10 flex items-center justify-center flex-shrink-0">
+              <AlertTriangle size={20} className="text-red-600 dark:text-red-400" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-surface-900 dark:text-surface-100">重置数据库</h3>
+              <p className="text-xs text-surface-500 dark:text-surface-400">恢复为初始状态，此操作不可撤销</p>
+            </div>
+          </div>
+          <div className="px-6 pb-5 space-y-3">
+            <p className="text-sm text-surface-600 dark:text-surface-400 leading-relaxed">
+              将清除以下全部用户数据：
+            </p>
+            <div className="rounded-lg bg-red-50/60 dark:bg-red-500/5 border border-red-200/60 dark:border-red-500/20 divide-y divide-red-200/40 dark:divide-red-500/15">
+              {[
+                { icon: FileText, label: '所有自定义规则', desc: '上传的 MD 规则及分组' },
+                { icon: Activity, label: '所有扫描记录', desc: '历史扫描结果' },
+                { icon: Sliders, label: '所有检查方案', desc: 'Profiles 配置' },
+                { icon: Brain, label: '所有 AI 配置', desc: 'API Key 与模型设置' },
+              ].map(item => (
+                <div key={item.label} className="flex items-center gap-3 px-3.5 py-2.5">
+                  <item.icon size={14} className="text-red-600 dark:text-red-400 flex-shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium text-red-900 dark:text-red-300">{item.label}</div>
+                    <div className="text-[11px] text-red-700/70 dark:text-red-400/70">{item.desc}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="text-[11px] text-surface-400 dark:text-surface-500 px-1">
+              内置规则会被恢复为默认启用状态
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 px-6 py-3 border-t border-surface-100 dark:border-surface-800 bg-surface-50/50 dark:bg-surface-800/30">
+            <button
+              onClick={() => setShowResetConfirm(false)}
+              disabled={resetting}
+              className="btn btn-secondary btn-sm"
+            >
+              取消
+            </button>
+            <button
+              onClick={async () => {
+                setResetting(true)
+                setResetMsg('')
+                try {
+                  await api.resetDatabase()
+                  setResetMsg('数据库已重置为初始状态')
+                  setShowResetConfirm(false)
+                  // 刷新设置页数据
+                  setConfig({ provider: 'deepseek', endpoint: '', apiKey: '', model: '', useFullPath: false, maxDeepFiles: 40 })
+                  setAllProviderIds([])
+                  setSaved(false)
+                  setTestResult('idle')
+                  // 刷新 store
+                  useStore.getState().loadBuiltinRules()
+                  useStore.getState().loadProfiles()
+                  refreshAllProviders()
+                } catch (err) {
+                  setResetMsg(err instanceof Error ? err.message : '重置失败')
+                } finally {
+                  setResetting(false)
+                  setTimeout(() => setResetMsg(''), 4000)
+                }
+              }}
+              disabled={resetting}
+              className="btn btn-danger btn-sm"
+            >
+              {resetting ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
+              {resetting ? '重置中…' : '确认重置'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

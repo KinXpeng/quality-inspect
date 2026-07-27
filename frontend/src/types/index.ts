@@ -14,7 +14,6 @@ export interface AIConfig {
   endpoint: string
   apiKey: string
   model: string
-  enabled: boolean
   /** endpoint 是否是完整 API 路径（含 /v1/chat/completions 或 /v1/messages 等），
    *  勾上后系统不再追加任何路径 */
   useFullPath?: boolean
@@ -170,6 +169,10 @@ export interface CheckProfile {
   ruleIds: string[]
   categoryFilter: RuleCategory[]
   severityFilter: Severity[]
+  /** 自定义规则应用方式：all=全部 / none=不应用 / specific=仅指定 ID */
+  includeCustomRules: 'all' | 'none' | 'specific'
+  /** 当 includeCustomRules=specific 时生效，指定要应用的自定义规则 ID */
+  customRuleIds: string[]
   createdAt: string
 }
 

@@ -4,12 +4,14 @@ import { useStore } from '../../store'
 import {
   Search, Zap, Loader2, CheckCircle2, AlertCircle, ChevronDown,
   ChevronRight, ShieldCheck, Gauge, Atom, Component, FolderOpen,
-  CheckSquare, Square, Layers, FileCode, X, AlertTriangle, Sparkles,
+  CheckSquare, Square, Layers, FileCode, X, AlertTriangle, Sparkles, ListFilter, Check,
 } from 'lucide-react'
 import clsx from 'clsx'
 import Modal from '../common/Modal'
+import { TechEmptyState } from '../common'
 import {
   RULE_CATEGORY_LABELS,
+  type CheckProfile,
   type RuleCategory, type Severity,
 } from '../../types'
 
@@ -46,6 +48,115 @@ const FRAMEWORK_LABELS: Record<string, string> = {
   svelte: 'Svelte',
   miniprogram: '小程序',
   unknown: '未知',
+}
+
+/* ============================================================
+   自定义方案下拉 —— 替代浏览器原生 <select>
+   ============================================================ */
+function ProfileSelect({
+  profiles, value, onChange,
+}: {
+  profiles: CheckProfile[]
+  value: string
+  onChange: (id: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [open])
+
+  const current = value ? profiles.find(p => p.id === value) : null
+  const label = current?.name ?? '不使用检查方案（手动选择规则）'
+
+  return (
+    <div ref={ref} className="relative flex-1 min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen(o => !o)}
+        className={clsx(
+          'w-full flex items-center gap-2 px-3.5 h-10 rounded-lg text-sm text-left',
+          'bg-white dark:bg-surface-900 border border-surface-200 dark:border-surface-800',
+          'hover:border-surface-300 dark:hover:border-surface-600',
+          'focus:outline-none focus:border-brand-400 focus:ring-[3px] focus:ring-brand-100',
+          'transition-all duration-150',
+          current && 'border-brand-300 dark:border-brand-500/40',
+        )}
+      >
+        <Layers size={15} className="text-surface-400 flex-shrink-0 dark:text-surface-500" />
+        <span className={clsx('flex-1 truncate', current ? 'text-surface-800 dark:text-surface-200' : 'text-surface-400 dark:text-surface-500')}>
+          {label}
+        </span>
+        {current && (
+          <span className="text-[10px] font-mono text-surface-400 dark:text-surface-500 flex-shrink-0">
+            {current.categoryFilter.length}类 · {current.severityFilter.length}级
+          </span>
+        )}
+        <ChevronDown size={15} className={clsx('text-surface-400 flex-shrink-0 transition-transform duration-200', open && 'rotate-180')} />
+      </button>
+
+      {open && (
+        <div className="absolute z-50 left-0 right-0 top-full mt-1.5 rounded-lg overflow-hidden border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-900 shadow-xl shadow-surface-900/10 dark:shadow-black/30 animate-fade-in">
+          <div className="max-h-72 overflow-y-auto py-1">
+            <button
+              type="button"
+              onClick={() => { onChange(''); setOpen(false) }}
+              className={clsx(
+                'w-full flex items-center gap-2.5 px-3 py-2 text-sm text-left transition-colors',
+                !value
+                  ? 'bg-brand-50/80 text-brand-700 dark:bg-brand-500/15 dark:text-brand-400'
+                  : 'text-surface-600 dark:text-surface-300 hover:bg-surface-50 dark:hover:bg-surface-800'
+              )}
+            >
+              <div className={clsx('w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0',
+                !value ? 'border-brand-500 bg-brand-500' : 'border-surface-300 dark:border-surface-600')}>
+                {!value && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+              </div>
+              <span className="flex-1">不使用检查方案（手动选择规则）</span>
+            </button>
+            {profiles.length === 0 ? (
+              <div className="px-3 py-3 text-xs text-surface-400 text-center dark:text-surface-500">
+                暂无检查方案，请到规则管理创建
+              </div>
+            ) : profiles.map(p => {
+              const active = value === p.id
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => { onChange(p.id); setOpen(false) }}
+                  className={clsx(
+                    'w-full flex items-center gap-2.5 px-3 py-2 text-sm text-left transition-colors',
+                    active
+                      ? 'bg-brand-50/80 text-brand-700 dark:bg-brand-500/15 dark:text-brand-400'
+                      : 'text-surface-700 dark:text-surface-300 hover:bg-surface-50 dark:hover:bg-surface-800'
+                  )}
+                >
+                  <div className={clsx('w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0',
+                    active ? 'border-brand-500 bg-brand-500' : 'border-surface-300 dark:border-surface-600')}>
+                    {active && <Check size={10} className="text-white" strokeWidth={3} />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="truncate font-medium">{p.name}</div>
+                    {p.description && <div className="text-[11px] text-surface-400 dark:text-surface-500 truncate mt-0.5">{p.description}</div>}
+                  </div>
+                  <span className="text-[10px] font-mono text-surface-400 dark:text-surface-500 flex-shrink-0">
+                    {p.categoryFilter.length || '全'}类 · {p.severityFilter.length || '全'}级
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default function ScannerPage() {
@@ -144,6 +255,40 @@ export default function ScannerPage() {
     }
   }, [allRules, selectedRuleIds])
 
+  // 方案统计：若选中了方案，按其筛选条件预估应用规则数（前端只做粗略统计）
+  const profileStats = useMemo(() => {
+    if (!selectedProfileId) return null
+    const p = profiles.find(pp => pp.id === selectedProfileId)
+    if (!p) return null
+    const matched = allRules.filter(r => {
+      if (!r.enabled) return false
+      if (r.source !== 'builtin') return false
+      if (p.categoryFilter.length > 0 && !p.categoryFilter.includes(r.category)) return false
+      if (p.severityFilter.length > 0 && !p.severityFilter.includes(r.severity)) return false
+      return true
+    })
+    // 兼容旧数据：boolean
+    const legacyBool = (p as any).includeCustomRules
+    const mode: 'all' | 'none' | 'specific' = legacyBool === false ? 'none'
+      : legacyBool === true ? 'all'
+      : (p.includeCustomRules || 'all')
+
+    let customCount = 0
+    if (mode === 'all') {
+      customCount = allRules.filter(r => r.enabled && r.source === 'custom-md').length
+    } else if (mode === 'specific') {
+      const ids = new Set(p.customRuleIds || [])
+      customCount = allRules.filter(r => r.enabled && r.source === 'custom-md' && ids.has(r.id)).length
+    }
+    return {
+      name: p.name,
+      builtin: matched.length,
+      custom: customCount,
+      total: matched.length + customCount,
+      hasFilter: p.categoryFilter.length > 0 || p.severityFilter.length > 0,
+    }
+  }, [selectedProfileId, profiles, allRules])
+
   const handleScan = () => {
     if (!project) return
     // 校验：必须勾选至少一条规则（或选择了方案）才能扫描
@@ -179,22 +324,20 @@ export default function ScannerPage() {
   // No project loaded
   if (!project) {
     return (
-      <div className="p-6">
-        <div className="max-w-md mx-auto mt-16">
-          <div className="card p-10 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-surface-50 flex items-center justify-center mx-auto mb-4 dark:bg-surface-800">
-              <FolderOpen size={32} className="text-surface-300 dark:text-surface-600" />
-            </div>
-            <h3 className="text-base font-medium text-surface-700 mb-2 dark:text-surface-300">请先打开项目</h3>
-            <p className="text-sm text-surface-400 mb-6 dark:text-surface-500">
-              扫描前需要先在项目管理页面打开项目目录
-            </p>
-            <Link to="/project" className="btn btn-primary">
-              <FolderOpen size={16} />
-              前往项目管理
-            </Link>
-          </div>
-        </div>
+      <div className="p-6 bg-dot-matrix min-h-full">
+        <TechEmptyState
+          icon={FolderOpen}
+          badge="READY · SCANNER.STANDBY"
+          title="请先打开项目"
+          description="扫描前需要先在项目管理页面打开或选择一个项目目录，系统将自动识别框架类型与代码规模。"
+          primaryAction={{ to: '/project', label: '前往项目管理', icon: FolderOpen }}
+          steps={[
+            { num: '01', label: '打开项目', state: 'active' },
+            { num: '02', label: '勾选规则', state: 'pending' },
+            { num: '03', label: '执行扫描', state: 'pending' },
+          ]}
+          tip="TIP · 支持 React / Vue / 小程序 / 原生 JS"
+        />
       </div>
     )
   }
@@ -458,37 +601,49 @@ export default function ScannerPage() {
       </div>
 
       {/* Profile selector + scan button */}
-      <div className="card p-4 flex items-center gap-4">
-        <div className="flex-1 flex items-center gap-2">
-          <Layers size={18} className="text-surface-400 flex-shrink-0 dark:text-surface-500" />
-          <select
-            value={selectedProfileId}
-            onChange={e => setSelectedProfileId(e.target.value)}
-            className="input flex-1"
-          >
-            <option value="">不使用检查方案（手动选择规则）</option>
-            {profiles.map(p => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
+      <div className="card p-4 flex items-center gap-4 flex-wrap">
+        <div className="flex items-center gap-2 flex-1 min-w-[280px]">
+          <ProfileSelect profiles={profiles} value={selectedProfileId} onChange={setSelectedProfileId} />
         </div>
-        <div className="flex items-center gap-3">
-          {/* 规则来源统计 */}
-          <div className="flex items-center gap-2 text-xs">
-            <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
-              <span className="font-semibold text-brand-600 dark:text-brand-400">{selectedRulesBreakdown.builtin}</span>
-              内置
-            </span>
-            {selectedRulesBreakdown.custom > 0 && (
-              <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
-                <span className="font-semibold text-purple-600 dark:text-purple-400">{selectedRulesBreakdown.custom}</span>
-                自定义
-              </span>
+        <div className="flex items-center gap-3 flex-shrink-0 flex-wrap">
+          {/* 规则来源统计 —— 选方案时按方案统计，否则按手动选择统计 */}
+          <div className="flex items-center gap-2 text-xs whitespace-nowrap px-3 py-1.5 rounded-lg bg-surface-50 dark:bg-surface-800/60 border border-surface-100 dark:border-surface-700/50">
+            <ListFilter size={12} className="text-surface-400 dark:text-surface-500" />
+            {profileStats ? (
+              <>
+                <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                  <span className="font-semibold text-brand-600 dark:text-brand-400 tabular-nums">{profileStats.builtin}</span>
+                  内置
+                </span>
+                {profileStats.custom > 0 && (
+                  <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                    <span className="font-semibold text-purple-600 dark:text-purple-400 tabular-nums">{profileStats.custom}</span>
+                    自定义
+                  </span>
+                )}
+                <span className="text-surface-300 dark:text-surface-600">|</span>
+                <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                  共 <span className="font-semibold text-surface-700 dark:text-surface-200 tabular-nums">{profileStats.total}</span> 条
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                  <span className="font-semibold text-brand-600 dark:text-brand-400 tabular-nums">{selectedRulesBreakdown.builtin}</span>
+                  内置
+                </span>
+                {selectedRulesBreakdown.custom > 0 && (
+                  <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                    <span className="font-semibold text-purple-600 dark:text-purple-400 tabular-nums">{selectedRulesBreakdown.custom}</span>
+                    自定义
+                  </span>
+                )}
+                <span className="text-surface-300 dark:text-surface-600">|</span>
+                <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
+                  共 <span className="font-semibold text-surface-700 dark:text-surface-200 tabular-nums">{selectedRulesBreakdown.total}</span> 条
+                </span>
+              </>
             )}
-            <span className="text-surface-300 dark:text-surface-600">|</span>
-            <span className="flex items-center gap-1 text-surface-500 dark:text-surface-400">
-              共 <span className="font-semibold text-surface-700 dark:text-surface-200">{selectedRulesBreakdown.total}</span> 条
-            </span>
           </div>
 
           {/* AI 模式标识（统一为 AI 智能扫描） */}
@@ -585,6 +740,73 @@ export default function ScannerPage() {
         )}
       </div>
 
+      {/* 自定义规则组 —— 按文档分组，可整组选择 */}
+      {(() => {
+        const documents = useStore.getState().ruleDocuments
+        const customIds = new Set(selectedRuleIds)
+        if (documents.length === 0) return null
+        return (
+          <div className="card overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 bg-purple-50/40 dark:bg-purple-500/[0.05] border-b border-surface-100 dark:border-surface-800">
+              <div className="flex items-center gap-2">
+                <FileCode size={15} className="text-purple-600 dark:text-purple-400" />
+                <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">
+                  自定义规则组 ({documents.length})
+                </h3>
+              </div>
+              <span className="text-[11px] text-surface-400 dark:text-surface-500">
+                可整组或按条选择
+              </span>
+            </div>
+            {documents.map((doc, idx) => {
+              const docRuleIds = new Set(doc.rules.map(r => r.id))
+              const pickedCount = doc.rules.filter(r => selectedRuleIds.has(r.id)).length
+              const allPicked = doc.rules.length > 0 && doc.rules.every(r => selectedRuleIds.has(r.id))
+              const toggleGroup = () => {
+                if (allPicked) {
+                  setSelectedRuleIds(prev => { const n = new Set(prev); docRuleIds.forEach(id => n.delete(id)); return n })
+                } else {
+                  setSelectedRuleIds(prev => { const n = new Set(prev); docRuleIds.forEach(id => n.add(id)); return n })
+                }
+              }
+              return (
+                <div key={doc.id} className="border-b border-surface-100 dark:border-surface-800 last:border-b-0">
+                  <div className="flex items-center gap-2 px-4 py-2.5 bg-surface-50/30 dark:bg-surface-800/20 cursor-pointer hover:bg-surface-50 dark:hover:bg-surface-800/40"
+                    onClick={toggleGroup}>
+                    <span className={clsx('w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0',
+                      allPicked ? 'bg-purple-600 border-purple-600' : 'border-surface-300 dark:border-surface-600')}>
+                      {allPicked && <Check size={10} className="text-white" strokeWidth={3} />}
+                    </span>
+                    <span className="text-xs font-medium text-surface-700 dark:text-surface-300 flex-1">{doc.name}</span>
+                    <span className="text-[10px] font-mono text-surface-400 dark:text-surface-500">{pickedCount}/{doc.rules.length}</span>
+                    <span className="text-[10px] text-purple-600 dark:text-purple-400 font-medium">
+                      {allPicked ? '全不选' : '全选组'}
+                    </span>
+                  </div>
+                  <div className="bg-white dark:bg-surface-900 divide-y divide-surface-100 dark:divide-surface-800">
+                    {doc.rules.map(rule => (
+                      <button
+                        key={rule.id}
+                        onClick={() => toggleRule(rule.id)}
+                        className="flex items-center gap-2.5 w-full px-6 py-2 text-left hover:bg-surface-50/60 dark:hover:bg-surface-800/40 transition-colors"
+                      >
+                        {selectedRuleIds.has(rule.id) ? (
+                          <CheckSquare size={14} className="text-purple-600 flex-shrink-0" />
+                        ) : (
+                          <Square size={14} className="text-surface-300 flex-shrink-0 dark:text-surface-500" />
+                        )}
+                        <span className="text-xs text-surface-700 dark:text-surface-300 truncate flex-1">{rule.name}</span>
+                        <span className={clsx(SEVERITY_BADGE[rule.severity], 'text-[10px]')}>{SEVERITY_LABELS[rule.severity]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )
+      })()}
+
       {/* 扫描确认弹窗 */}
       <Modal open={showConfirm} onClose={() => setShowConfirm(false)}>
         <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in">
@@ -630,27 +852,22 @@ export default function ScannerPage() {
               </div>
 
               {/* === AI 智能检测说明（统一启用，不可关闭） === */}
-              <div className="flex items-start gap-3 p-3.5 rounded-lg border bg-purple-50 border-purple-400 dark:bg-purple-900/20 dark:border-purple-500">
-                <div className="flex-shrink-0 w-10 h-6 rounded-full relative transition-colors mt-0.5 bg-purple-600">
-                  <span className="absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform translate-x-[18px]" />
+              <div className="p-3.5 rounded-lg border bg-purple-50 border-purple-400 dark:bg-purple-900/20 dark:border-purple-500">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles size={13} className="text-purple-600 dark:text-purple-400" />
+                  <span className="text-sm font-medium text-purple-700 dark:text-purple-300">
+                    AI 智能扫描（已启用）
+                  </span>
                 </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <Sparkles size={13} className="text-purple-600 dark:text-purple-400" />
-                    <span className="text-sm font-medium text-purple-700 dark:text-purple-300">
-                      AI 智能扫描（已启用）
-                    </span>
-                  </div>
-                  <p className="text-xs text-surface-400 mt-0.5 dark:text-surface-500 leading-relaxed">
-                    根据每条规则动态化生成 AI 提示词，AI 智能判断违规、给出具体证据和修复建议，
-                    避免普通正则的生硬匹配和误报。
+                <p className="text-xs text-surface-400 mt-1 dark:text-surface-500 leading-relaxed">
+                  根据每条规则动态化生成 AI 提示词，AI 智能判断违规、给出具体证据和修复建议，
+                  避免普通正则的生硬匹配和误报。
+                </p>
+                {selectedRulesBreakdown.custom > 0 && (
+                  <p className="text-[11px] text-purple-600 dark:text-purple-400 mt-1 font-medium">
+                    AI 将对 {selectedRulesBreakdown.custom} 条自定义规则进行智能识别
                   </p>
-                  {selectedRulesBreakdown.custom > 0 && (
-                    <p className="text-[11px] text-purple-600 dark:text-purple-400 mt-1 font-medium">
-                      AI 将对 {selectedRulesBreakdown.custom} 条自定义规则进行智能识别
-                    </p>
-                  )}
-                </div>
+                )}
               </div>
 
               {/* 检查方案 */}
@@ -799,8 +1016,8 @@ function ScanningView({ projectName }: { projectName: string }) {
 
   const phaseLabel = (phase: string) => {
     switch (phase) {
-      case 'regex': return '正则扫描'
-      case 'ai': return 'AI 复核'
+      case 'ai': return 'AI 智能扫描'
+      case 'triage': return 'AI 分诊'
       case 'init': return '准备中'
       case '': return '处理中'
       default: return phase

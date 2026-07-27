@@ -92,7 +92,7 @@ function TitleBar() {
           className="text-[13px] font-semibold text-surface-600 dark:text-surface-400 tracking-tight pointer-events-none"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          QCheck
+          Quality Inspect
         </span>
       </div>
     )
@@ -117,7 +117,7 @@ function TitleBar() {
           className="text-[12px] font-semibold text-surface-600 dark:text-surface-400 tracking-tight pointer-events-none"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          QCheck
+          Quality Inspect
         </span>
       </div>
 

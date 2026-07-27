@@ -8,6 +8,7 @@ import {
   Search, History,
 } from 'lucide-react'
 import clsx from 'clsx'
+import { TechEmptyState } from '../common'
 import type { QualityGrade } from '../../types'
 
 const GRADE_COLORS: Record<QualityGrade, string> = {
@@ -72,20 +73,20 @@ export default function ReportsPage() {
 
   if (!scanResult) {
     return (
-      <div className="p-6">
-        <div className="max-w-md mx-auto mt-16">
-          <div className="card p-10 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-surface-50 flex items-center justify-center mx-auto mb-4 dark:bg-surface-800">
-              <FileText size={32} className="text-surface-300 dark:text-surface-600" />
-            </div>
-            <h3 className="text-base font-medium text-surface-700 mb-2 dark:text-surface-300">暂无报告数据</h3>
-            <p className="text-sm text-surface-400 mb-6 dark:text-surface-500">请先执行一次扫描以生成报告</p>
-            <Link to="/scanner" className="btn btn-primary">
-              <Search size={16} />
-              前往扫描
-            </Link>
-          </div>
-        </div>
+      <div className="p-6 bg-dot-matrix min-h-full">
+        <TechEmptyState
+          icon={FileBarChart}
+          badge="READY · REPORTS.STANDBY"
+          title="暂无报告数据"
+          description="请先执行一次扫描，系统将生成 HTML / JSON / SARIF / Markdown 等多种格式报告。"
+          primaryAction={{ to: '/scanner', label: '前往扫描检测', icon: Search }}
+          steps={[
+            { num: '01', label: '扫描项目', state: 'active' },
+            { num: '02', label: '查看结果', state: 'pending' },
+            { num: '03', label: '导出报告', state: 'pending' },
+          ]}
+          tip="TIP · HTML 可视化报告 · SARIF 接入 GitHub/GitLab Code Scanning"
+        />
       </div>
     )
   }
