@@ -8,7 +8,7 @@ import {
 import {
   Zap, FolderOpen, FileCode, AlertTriangle, Clock, Calendar, ArrowRight,
   Activity, TrendingUp, ScanSearch, ClipboardPen, FileChartColumn,
-  BookOpen, Gauge, ChevronRight, Terminal, Cpu, Loader2, Trash2, Check,
+  BookOpen, Gauge, ChevronRight, Terminal, Cpu, Loader2, Trash2, Check, CheckSquare,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { useChartTheme } from '../../utils/chartTheme'
@@ -117,14 +117,14 @@ export default function DashboardPage() {
   // ========== 无项目欢迎页 ==========
   if (!project) {
     return (
-      <div className="h-full flex flex-col items-center justify-center px-6 lg:px-10 relative overflow-hidden bg-dot-matrix">
+      <div className="px-6 lg:px-10 py-8 relative overflow-hidden bg-dot-matrix min-h-full">
         {/* 背景光晕 */}
         <div className="absolute inset-0 pointer-events-none overflow-hidden">
-          <div className="absolute -top-20 -right-20 w-[480px] h-[480px] rounded-full bg-gradient-to-br from-brand-400/8 to-transparent blur-3xl" />
-          <div className="absolute -bottom-32 -left-32 w-[480px] h-[480px] rounded-full bg-gradient-to-tr from-accent-400/8 to-transparent blur-3xl" />
+          <div className="absolute top-1/4 -right-32 w-[480px] h-[480px] rounded-full bg-gradient-to-br from-brand-400/8 to-transparent blur-3xl" />
+          <div className="absolute bottom-1/4 -left-32 w-[480px] h-[480px] rounded-full bg-gradient-to-tr from-accent-400/8 to-transparent blur-3xl" />
         </div>
 
-        <div className="max-w-5xl w-full relative z-10 py-6">
+        <div className="max-w-5xl mx-auto relative z-10">
           {/* 左右两栏布局 */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16 items-center">
             {/* 左侧：品牌区 */}
@@ -183,6 +183,41 @@ export default function DashboardPage() {
                   </div>
                   <h4 className="text-sm font-semibold text-surface-800 dark:text-surface-200 mb-1">{f.title}</h4>
                   <p className="text-xs text-surface-400 dark:text-surface-500 leading-relaxed">{f.desc}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* ============ 工作流程：四步引导 ============ */}
+          <div className="mt-14">
+            <div className="text-center mb-6">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-surface-100/80 dark:bg-surface-800/60 border border-surface-200/60 dark:border-surface-700/40 mb-3">
+                <span className="w-1.5 h-1.5 rounded-full bg-brand-500 animate-pulse" />
+                <span className="text-[10px] font-mono font-semibold text-surface-500 dark:text-surface-400 tracking-widest">HOW IT WORKS</span>
+              </div>
+              <h2 className="text-lg font-bold text-surface-900 dark:text-surface-100">四步完成项目质量检测</h2>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {[
+                { num: '01', icon: FolderOpen, title: '选择项目', desc: '本地目录 / 剪贴板 / 目录树', color: 'text-brand-600 dark:text-brand-400', bg: 'bg-brand-50 dark:bg-brand-900/30' },
+                { num: '02', icon: CheckSquare, title: '勾选规则', desc: '内置规则 + MD 自定义', color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-50 dark:bg-amber-900/30' },
+                { num: '03', icon: Zap, title: 'AI 智能扫描', desc: '正则 + AI 上下文复核', color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/30' },
+                { num: '04', icon: Gauge, title: '查看报告', desc: '雷达图 / 改进建议 / 导出', color: 'text-accent-600 dark:text-accent-400', bg: 'bg-accent-50 dark:bg-accent-900/30' },
+              ].map((s, i, arr) => (
+                <div key={s.num} className="relative">
+                  <div className="relative p-5 rounded-2xl bg-white dark:bg-surface-800 border border-surface-200/80 dark:border-surface-700/80 h-full">
+                    <div className="flex items-center gap-2 mb-3">
+                      <span className="font-mono text-[10px] font-bold text-surface-400 dark:text-surface-500 tracking-wider">{s.num}</span>
+                      <div className={clsx('w-9 h-9 rounded-xl flex items-center justify-center', s.bg)}>
+                        <s.icon size={16} className={s.color} />
+                      </div>
+                    </div>
+                    <h3 className="text-sm font-semibold text-surface-800 dark:text-surface-200 mb-1">{s.title}</h3>
+                    <p className="text-xs text-surface-400 dark:text-surface-500 leading-relaxed">{s.desc}</p>
+                  </div>
+                  {i < arr.length - 1 && (
+                    <ChevronRight size={14} className="hidden md:block absolute top-1/2 -right-2.5 -translate-y-1/2 text-surface-300 dark:text-surface-700 z-10" />
+                  )}
                 </div>
               ))}
             </div>
