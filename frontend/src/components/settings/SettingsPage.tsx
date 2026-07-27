@@ -738,8 +738,15 @@ export default function SettingsPage() {
                   await api.resetDatabase()
                   setResetMsg('数据库已重置为初始状态')
                   setShowResetConfirm(false)
+                  // 刷新设置页数据
+                  setConfig({ provider: 'deepseek', endpoint: '', apiKey: '', model: '', enabled: false, useFullPath: false, maxDeepFiles: 40 })
+                  setAllProviderIds([])
+                  setSaved(false)
+                  setTestResult('idle')
+                  // 刷新 store
                   useStore.getState().loadBuiltinRules()
                   useStore.getState().loadProfiles()
+                  refreshAllProviders()
                 } catch (err) {
                   setResetMsg(err instanceof Error ? err.message : '重置失败')
                 } finally {
