@@ -105,6 +105,11 @@ export const useStore = create<AppState>((set, get) => ({
       set({ project, scanResult: null, qualityReport: null, improvements: [], selectedIssue: null })
       return
     }
+    // 清除当前项目（设为 null）时也清空所有相关数据
+    if (project === null) {
+      set({ project: null, scanResult: null, qualityReport: null, improvements: [], selectedIssue: null, history: [] })
+      return
+    }
     set({ project })
   },
 

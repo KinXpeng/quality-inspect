@@ -8,7 +8,7 @@ import {
 import {
   Zap, FolderOpen, FileCode, AlertTriangle, Clock, Calendar, ArrowRight,
   Activity, TrendingUp, ScanSearch, ClipboardPen, FileChartColumn,
-  BookOpen, Gauge, ChevronRight, Terminal, Cpu, Loader2, Trash2,
+  BookOpen, Gauge, ChevronRight, Terminal, Cpu, Loader2, Trash2, Check,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { useChartTheme } from '../../utils/chartTheme'
@@ -29,6 +29,15 @@ const GRADE_SCORE_BORDER: Record<QualityGrade, string> = {
   B: 'border-amber-300 dark:border-amber-600',
   C: 'border-orange-300 dark:border-orange-600',
   D: 'border-red-300 dark:border-red-600',
+}
+
+const FRAMEWORK_LABELS: Record<string, string> = {
+  react: 'React',
+  vue: 'Vue',
+  angular: 'Angular',
+  svelte: 'Svelte',
+  miniprogram: '小程序',
+  unknown: '未知',
 }
 
 const GRADE_SCORE_GLOW: Record<QualityGrade, string> = {
@@ -216,6 +225,82 @@ export default function DashboardPage() {
               </div>
             </div>
           )}
+        </div>
+      </div>
+    )
+  }
+
+  // ========== 项目已选但未扫描 — 空状态 ==========
+  if (!scanResult) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center px-6 relative overflow-hidden bg-dot-matrix">
+        <div className="absolute inset-0 pointer-events-none overflow-hidden">
+          <div className="absolute -top-20 -right-20 w-[480px] h-[480px] rounded-full bg-gradient-to-br from-brand-400/8 to-transparent blur-3xl" />
+          <div className="absolute -bottom-32 -left-32 w-[480px] h-[480px] rounded-full bg-gradient-to-tr from-purple-400/8 to-transparent blur-3xl" />
+        </div>
+
+        <div className="max-w-xl w-full relative z-10">
+          {/* 项目标识 */}
+          <div className="flex items-center justify-center gap-2 mb-6 text-[11px] text-surface-400 dark:text-surface-500 font-mono">
+            <Cpu size={12} className="text-brand-500" />
+            <span>{project.name}</span>
+            <span className="text-surface-300 dark:text-surface-700">·</span>
+            <span>{FRAMEWORK_LABELS[project.framework] || project.framework}</span>
+            <span className="text-surface-300 dark:text-surface-700">·</span>
+            <span>{project.totalFiles} 文件</span>
+          </div>
+
+          {/* Hero 空状态 */}
+          <div className="text-center mb-8">
+            <div className="relative inline-block mb-6">
+              <div className="absolute inset-0 rounded-3xl bg-gradient-to-br from-brand-400/20 to-purple-400/15 blur-xl opacity-60 dark:opacity-80 animate-glow-pulse" />
+              <div className="relative w-20 h-20 rounded-2xl bg-gradient-to-br from-surface-50 to-surface-100 dark:from-surface-800 dark:to-surface-900 border border-surface-200 dark:border-surface-700 flex items-center justify-center">
+                <ScanSearch size={36} className="text-brand-500 dark:text-brand-400" />
+              </div>
+            </div>
+            <h2 className="text-2xl font-bold text-surface-900 dark:text-surface-100 mb-2 tracking-tight">
+              尚未开始扫描
+            </h2>
+            <p className="text-sm text-surface-500 dark:text-surface-400 max-w-sm mx-auto leading-relaxed">
+              {project.name} 项目已就绪，前往扫描检测页面运行首次扫描，获取代码质量评分、雷达图分析与改进建议。
+            </p>
+          </div>
+
+          <div className="flex items-center justify-center gap-3 flex-wrap">
+            <Link to="/scanner" className="btn btn-primary btn-lg px-8 shadow-lg shadow-brand-500/20 hover:shadow-brand-500/25 transition-shadow">
+              <Zap size={18} />
+              开始首次扫描
+              <ChevronRight size={16} className="ml-1" />
+            </Link>
+            <Link to="/project" className="btn btn-secondary btn-lg">
+              <FolderOpen size={18} />
+              切换项目
+            </Link>
+          </div>
+
+          {/* 步骤流程 */}
+          <div className="flex items-center justify-center gap-6 mt-10 text-xs text-surface-400 dark:text-surface-500">
+            {[
+              { num: '01', label: '选择项目', state: 'done' as const },
+              { num: '02', label: '运行扫描', state: 'active' as const },
+              { num: '03', label: '查看结果', state: 'pending' as const },
+            ].map((s, i) => (
+              <div key={s.num} className="flex items-center gap-3">
+                {i > 0 && <ChevronRight size={12} className="text-surface-300 dark:text-surface-700" />}
+                <div className="flex items-center gap-1.5">
+                  <span className={clsx(
+                    'w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold font-mono',
+                    s.state === 'done' && 'bg-accent-500 text-white',
+                    s.state === 'active' && 'bg-brand-600 text-white shadow-sm shadow-brand-500/30',
+                    s.state === 'pending' && 'bg-surface-100 dark:bg-surface-800 text-surface-400'
+                  )}>
+                    {s.state === 'done' ? <Check size={10} strokeWidth={3} /> : s.num}
+                  </span>
+                  <span className={s.state === 'active' ? 'text-brand-600 dark:text-brand-400 font-medium' : ''}>{s.label}</span>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     )

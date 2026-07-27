@@ -9,7 +9,7 @@ import {
   Clock, ChevronRight, AlertCircle, Loader2, History,
   X, ArrowUp, HardDrive, Check, Folder, FileText,
   Clipboard, Trash2, Cpu, ArrowRight, Layers,
-  ShieldCheck,
+  ShieldCheck, RefreshCw, AlertTriangle, FileSearch,
 } from 'lucide-react'
 import clsx from 'clsx'
 import type { ProjectInfo, QualityGrade } from '../../types'
@@ -204,6 +204,9 @@ export default function ProjectPage() {
       localStorage.setItem('qcheck-recent-projects', JSON.stringify(next)); return next
     })
   }
+
+  // 切换项目确认弹窗
+  const [showSwitchConfirm, setShowSwitchConfirm] = useState(false)
 
   // --- derived ---
   const breadcrumb = pathToSegments(browserPath)
@@ -464,6 +467,13 @@ export default function ProjectPage() {
                   <p className="text-xs text-surface-400 font-mono truncate dark:text-surface-500">{project.path}</p>
                 </div>
               </div>
+              <button
+                onClick={() => setShowSwitchConfirm(true)}
+                className="btn btn-secondary btn-sm flex-shrink-0"
+              >
+                <RefreshCw size={14} />
+                切换项目
+              </button>
             </div>
 
             {/* 统计卡片 */}
@@ -665,6 +675,61 @@ export default function ProjectPage() {
           <div className="px-5 py-2.5 border-t border-surface-100 bg-surface-50 rounded-b-xl flex items-center justify-between flex-shrink-0 dark:border-surface-800 dark:bg-surface-800/30">
             <span className="text-xs text-surface-500 font-mono truncate max-w-md dark:text-surface-400">{browserPath || '未选择目录'}</span>
             <span className="text-xs text-surface-400 dark:text-surface-500">{browserEntries.filter(e => e.isDir).length} 个文件夹</span>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 切换项目确认弹窗 */}
+      <Modal open={showSwitchConfirm} onClose={() => setShowSwitchConfirm(false)}>
+        <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in overflow-hidden">
+          <div className="h-1 bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500" />
+          <div className="px-6 pt-5 pb-2 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center flex-shrink-0">
+              <AlertTriangle size={20} className="text-amber-600 dark:text-amber-400" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-surface-900 dark:text-surface-100">切换项目</h3>
+              <p className="text-xs text-surface-500 dark:text-surface-400">清除当前选择，回到项目选择界面</p>
+            </div>
+          </div>
+          <div className="px-6 pb-5 space-y-3">
+            <p className="text-sm text-surface-600 dark:text-surface-400 leading-relaxed">
+              将清除以下数据，确认切换吗？
+            </p>
+            <div className="rounded-lg bg-amber-50/60 dark:bg-amber-500/5 border border-amber-200/60 dark:border-amber-500/20 divide-y divide-amber-200/40 dark:divide-amber-500/15">
+              {project && (
+                <div className="flex items-center gap-3 px-3.5 py-2.5">
+                  <FolderOpen size={14} className="text-amber-600 dark:text-amber-400 flex-shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium text-amber-900 dark:text-amber-300 truncate">{project.name}</div>
+                    <div className="text-[11px] text-amber-700/70 dark:text-amber-400/70 font-mono truncate">{project.path}</div>
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center gap-3 px-3.5 py-2.5">
+                <FileSearch size={14} className="text-amber-600 dark:text-amber-400 flex-shrink-0" />
+                <div className="flex-1">
+                  <div className="text-sm font-medium text-amber-900 dark:text-amber-300">扫描结果与历史</div>
+                  <div className="text-[11px] text-amber-700/70 dark:text-amber-400/70">质量报告 / 雷达图 / 历史记录</div>
+                </div>
+              </div>
+            </div>
+            <div className="text-[11px] text-surface-400 dark:text-surface-500 px-1">
+              内置规则、扫描方案和 AI 配置不会被清除
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 px-6 py-3 border-t border-surface-100 dark:border-surface-800 bg-surface-50/50 dark:bg-surface-800/30">
+            <button onClick={() => setShowSwitchConfirm(false)} className="btn btn-secondary btn-sm">
+              取消
+            </button>
+            <button
+              onClick={() => { setProject(null); setShowSwitchConfirm(false) }}
+              className="btn btn-warning btn-sm"
+              style={{ background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: 'white' }}
+            >
+              <RefreshCw size={14} />
+              确认切换
+            </button>
           </div>
         </div>
       </Modal>
