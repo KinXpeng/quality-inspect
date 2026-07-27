@@ -61,8 +61,8 @@ export default function Layout({ children }: { children: ReactNode }) {
     <div className="flex h-full overflow-hidden bg-surface-50 dark:bg-surface-950">
       {/* 侧边栏 —— 渐变背景 + 右侧悬浮收起按钮 */}
       <aside className={clsx(
-        'flex flex-col border-r border-surface-200/80 dark:border-surface-800/80 transition-all duration-300 spring relative z-20 overflow-hidden',
-        'bg-gradient-to-b from-white via-white to-surface-50/60 dark:from-surface-900 dark:via-surface-900 dark:to-surface-950/80',
+        'flex flex-col border-r border-surface-200/80 dark:border-surface-800/50 transition-all duration-300 spring relative z-20 overflow-hidden',
+        'bg-gradient-to-b from-white via-white to-surface-50/60 dark:from-surface-950 dark:via-surface-950 dark:to-surface-950',
         sidebarOpen ? 'w-56' : 'w-[68px]'
       )}>
         {/* 顶部彩色装饰线 */}
@@ -78,7 +78,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             'absolute top-1/2 -translate-y-1/2 z-30',
             'flex items-center justify-center',
             'h-6 w-3 rounded-l-md border border-r-0',
-            'bg-white dark:bg-surface-800',
+            'bg-white dark:bg-surface-900',
             'border-surface-200 dark:border-surface-700',
             'text-surface-400 dark:text-surface-500',
             'hover:text-brand-600 hover:border-brand-300 hover:bg-brand-50/60',
@@ -98,7 +98,7 @@ export default function Layout({ children }: { children: ReactNode }) {
 
         {/* Logo 区域 */}
         <div className={clsx(
-          'flex items-center h-16 border-b border-surface-200/60 dark:border-surface-800/60 flex-shrink-0 relative',
+          'flex items-center h-16 border-b border-surface-200/60 dark:border-surface-800/40 flex-shrink-0 relative',
           sidebarOpen ? 'px-5' : 'justify-center'
         )}>
           <div className="flex items-center gap-3 group min-w-0">
@@ -135,12 +135,12 @@ export default function Layout({ children }: { children: ReactNode }) {
                   <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-surface-400 dark:text-surface-500">
                     {group.label}
                   </span>
-                  <span className="flex-1 h-px bg-gradient-to-r from-surface-200/80 to-transparent dark:from-surface-800/80" />
+                  <span className="flex-1 h-px bg-gradient-to-r from-surface-200/80 to-transparent dark:from-surface-700/50" />
                 </div>
               ) : (
                 /* 收起态：细分隔线 + 居中圆点（保留模块分组感） */
                 <div className="mx-3 mb-2 flex items-center justify-center">
-                  <span className="h-px w-6 bg-surface-200/80 dark:bg-surface-800" />
+                  <span className="h-px w-6 bg-surface-200/80 dark:bg-surface-700/50" />
                 </div>
               )}
               {group.items.map(item => {
@@ -157,7 +157,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                       sidebarOpen ? 'px-3 py-2.5' : 'px-3 py-2.5 justify-center',
                       active
                         ? 'bg-brand-50/70 text-brand-700 dark:bg-brand-500/15 dark:text-brand-400'
-                        : 'text-surface-500 hover:bg-surface-100/60 hover:text-surface-800 dark:hover:bg-surface-800/60 dark:hover:text-surface-200'
+                        : 'text-surface-500 hover:bg-surface-100/60 hover:text-surface-800 dark:hover:bg-surface-800/40 dark:hover:text-surface-200'
                     )}
                   >
                     {/* 激活指示条 */}
@@ -187,49 +187,64 @@ export default function Layout({ children }: { children: ReactNode }) {
             sidebarOpen ? 'px-3 py-2.5' : 'px-3 py-2.5 justify-center',
             isActive
               ? 'bg-brand-50/70 text-brand-700 dark:bg-brand-500/15 dark:text-brand-400'
-              : 'text-surface-400 hover:bg-surface-100/60 hover:text-surface-700 dark:hover:bg-surface-800/60 dark:hover:text-surface-200'
+              : 'text-surface-400 hover:bg-surface-100/60 hover:text-surface-700 dark:hover:bg-surface-800/40 dark:hover:text-surface-200'
           )}
         >
           <Settings size={18} className="flex-shrink-0" />
           {sidebarOpen && <span className="whitespace-nowrap">设置</span>}
         </NavLink>
 
-        {/* 底部工具栏 —— 仅主题切换 */}
+        {/* 底部工具栏 —— 主题切换 */}
         <div className={clsx(
-          'border-t border-surface-200/60 dark:border-surface-800/60',
+          'border-t border-surface-200/60 dark:border-surface-800/40',
           sidebarOpen ? 'p-3' : 'p-2 flex flex-col items-center'
         )}>
           {sidebarOpen ? (
-            <div className="segment flex w-full justify-between">
-              <button
-                onClick={() => setTheme('light')}
-                className={clsx('segment-item flex-1 flex items-center justify-center', theme === 'light' && 'segment-item-active')}
-                title="浅色模式"
-              >
-                <Sun size={13} />
-              </button>
-              <button
-                onClick={() => setTheme('system')}
-                className={clsx('segment-item flex-1 flex items-center justify-center', theme === 'system' && 'segment-item-active')}
-                title="跟随系统"
-              >
-                <Monitor size={13} />
-              </button>
-              <button
-                onClick={() => setTheme('dark')}
-                className={clsx('segment-item flex-1 flex items-center justify-center', theme === 'dark' && 'segment-item-active')}
-                title="深色模式"
-              >
-                <Moon size={13} />
-              </button>
+            <div className="relative grid grid-cols-3 rounded-xl p-0.5 bg-surface-100/60 dark:bg-surface-900/70 border border-surface-200/40 dark:border-surface-800/40 w-full">
+              {/* 滑动激活指示器 */}
+              <span
+                className={clsx(
+                  'absolute top-0.5 bottom-0.5 rounded-lg bg-white dark:bg-surface-800 shadow-sm ring-1 ring-surface-200/80 dark:ring-surface-700/60',
+                  'transition-transform duration-300 ease-out',
+                )}
+                style={{
+                  width: 'calc((100% - 4px) / 3)',
+                  transform:
+                    theme === 'light'  ? 'translateX(2px)' :
+                    theme === 'system' ? 'translateX(calc(100% + 2px))' :
+                    /* dark */           'translateX(calc(200% + 2px))',
+                }}
+              />
+              {([
+                { id: 'light',  label: '浅色',      Icon: Sun },
+                { id: 'system', label: '跟随系统',   Icon: Monitor },
+                { id: 'dark',   label: '深色',      Icon: Moon },
+              ] as const).map(opt => {
+                const active = theme === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    onClick={() => setTheme(opt.id)}
+                    title={opt.label}
+                    className={clsx(
+                      'relative z-10 flex items-center justify-center h-8 rounded-lg transition-colors duration-200',
+                      active
+                        ? 'text-brand-600 dark:text-brand-400'
+                        : 'text-surface-400 dark:text-surface-500 hover:text-surface-700 dark:hover:text-surface-200',
+                    )}
+                  >
+                    <opt.Icon size={15} className={active ? 'animate-theme-in' : ''} />
+                  </button>
+                )
+              })}
             </div>
           ) : (
             <button
               onClick={() => setTheme(darkMode ? 'light' : 'dark')}
-              className="h-9 w-9 flex items-center justify-center rounded-lg text-surface-400 hover:text-surface-700 dark:hover:text-surface-200 hover:bg-surface-100 dark:hover:bg-surface-800 transition-colors"
+              className="relative h-9 w-9 flex items-center justify-center rounded-xl text-surface-400 hover:text-surface-700 dark:hover:text-surface-200 bg-surface-100/60 dark:bg-surface-900/70 hover:bg-gradient-to-br hover:from-brand-50 hover:to-brand-100 dark:hover:from-brand-500/20 dark:hover:to-brand-600/20 border border-surface-200/40 dark:border-surface-800/40 transition-all duration-200 group"
               title={darkMode ? '切换到浅色模式' : '切换到深色模式'}
             >
-              {darkMode ? <Sun size={16} className="animate-theme-in" /> : <Moon size={16} className="animate-theme-in" />}
+              {darkMode ? <Sun size={16} className="animate-theme-in text-amber-500" /> : <Moon size={16} className="animate-theme-in text-brand-500" />}
             </button>
           )}
         </div>

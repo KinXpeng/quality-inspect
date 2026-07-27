@@ -151,14 +151,14 @@
   .card:hover::before { opacity: 0.8; }
 
   .dark .card {
-    @apply bg-surface-900 border-surface-800/80;
-    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.2);
+    @apply bg-surface-950 border-surface-800/60;
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.3), inset 0 1px 0 0 rgb(255 255 255 / 0.02);
   }
   .dark .card::before {
     background: linear-gradient(
       90deg,
       transparent,
-      rgb(110 143 255 / 0.15),
+      rgb(110 143 255 / 0.18),
       transparent
     );
   }
@@ -178,7 +178,7 @@
     @apply bg-surface-50 rounded-xl border border-surface-200/60;
   }
   .dark .card-flat {
-    @apply bg-surface-900 border-surface-800/60;
+    @apply bg-surface-950 border-surface-800/50;
   }
 
   /* 玻璃拟态 */
@@ -286,7 +286,7 @@
     background: linear-gradient(180deg, rgb(250 251 252 / 0.6) 0%, white 100%);
   }
   .dark .stat-card {
-    background: linear-gradient(180deg, rgb(42 48 58 / 0.4) 0%, rgb(22 25 31) 100%);
+    background: linear-gradient(180deg, rgb(28 33 43 / 0.5) 0%, rgb(16 18 23) 100%);
   }
   .stat-card-label {
     @apply text-xs font-medium text-surface-500 uppercase tracking-wider;
