@@ -3,7 +3,7 @@ import { useStore } from '../../store'
 import * as api from '../../services/api'
 import type { AIConfig } from '../../types'
 import {
-  Settings, Cpu, Key, Globe, Wifi, CheckCircle2, AlertCircle,
+  Settings, Cpu, Key, Globe, Wifi, CheckCircle2, AlertCircle, Check,
   Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus, RotateCcw, AlertTriangle, FileText, Activity, Sliders, Brain,
 } from 'lucide-react'
 import clsx from 'clsx'
@@ -473,17 +473,12 @@ export default function SettingsPage() {
               获取模型列表
             </button>
           </div>
-          <input
-            type="text"
-            list="ai-model-options"
+          <ModelCombobox
             value={config.model}
-            onChange={e => setConfig(p => ({ ...p, model: e.target.value }))}
+            onChange={v => setConfig(p => ({ ...p, model: v }))}
+            options={modelList}
             placeholder="deepseek-v4-flash"
-            className="input font-mono text-xs"
           />
-          <datalist id="ai-model-options">
-            {modelList.map(m => <option key={m} value={m} />)}
-          </datalist>
           <div className="mt-1 min-h-[14px] text-[10px]">
             {modelListError ? (
               <span className="text-amber-600 dark:text-amber-400 break-all">{modelListError}</span>
@@ -736,6 +731,89 @@ export default function SettingsPage() {
           </div>
         </div>
       </Modal>
+    </div>
+  )
+}
+
+// === 模型名称下拉输入（支持手动输入 + 自定义主题下拉） ===
+function ModelCombobox({
+  value, onChange, options, placeholder,
+}: {
+  value: string
+  onChange: (v: string) => void
+  options: string[]
+  placeholder?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const hasOptions = options.length > 0
+
+  // 点击外部 / Esc 关闭
+  useEffect(() => {
+    if (!open) return
+    const handleClick = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', handleClick)
+    document.addEventListener('keydown', handleKey)
+    return () => {
+      document.removeEventListener('mousedown', handleClick)
+      document.removeEventListener('keydown', handleKey)
+    }
+  }, [open])
+
+  return (
+    <div ref={containerRef} className="relative">
+      <input
+        type="text"
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        onFocus={() => hasOptions && setOpen(true)}
+        placeholder={placeholder}
+        autoComplete="off"
+        className="input font-mono text-xs pr-9"
+      />
+      <button
+        type="button"
+        onClick={() => hasOptions && setOpen(o => !o)}
+        disabled={!hasOptions}
+        tabIndex={-1}
+        aria-label="切换模型列表"
+        className={clsx(
+          'absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded-md transition-colors',
+          hasOptions
+            ? 'text-surface-400 hover:text-surface-600 hover:bg-surface-100 dark:hover:text-surface-300 dark:hover:bg-surface-800'
+            : 'text-surface-300 dark:text-surface-700 cursor-not-allowed'
+        )}
+      >
+        <ChevronDown size={13} className={clsx('transition-transform duration-150', open && 'rotate-180')} />
+      </button>
+      {open && hasOptions && (
+        <div className="absolute z-50 left-0 right-0 top-full mt-1 py-1 max-h-60 overflow-y-auto rounded-lg bg-white border border-surface-200 shadow-modal animate-fade-in dark:bg-surface-900 dark:border-surface-700">
+          {options.map(opt => {
+            const selected = value === opt
+            return (
+              <button
+                key={opt}
+                type="button"
+                // 阻止默认 mousedown → 避免 input blur 提前关闭
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => { onChange(opt); setOpen(false) }}
+                className={clsx(
+                  'w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs font-mono transition-colors',
+                  selected
+                    ? 'bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-300'
+                    : 'text-surface-700 hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-800/80'
+                )}
+              >
+                <span className="truncate">{opt}</span>
+                {selected && <Check size={12} className="flex-shrink-0 text-brand-600 dark:text-brand-400" />}
+              </button>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

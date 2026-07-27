@@ -398,19 +398,8 @@ function CustomMdTab({ rules, documents, search, onToggle, onAddMdRules, onDelet
               </p>
             </div>
             <div className="flex items-center gap-2">
-              {/* 规则组命名 */}
-              <input
-                type="text"
-                value={groupName}
-                onChange={e => setGroupName(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && fileInputRef.current?.click()}
-                placeholder={`自定义规则${documents.length + 1}`}
-                disabled={uploading}
-                className="input w-36 !h-9 text-xs text-center"
-                title="为本次上传的规则组命名"
-              />
               <label className={clsx(
-                'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-all border',
+                'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-all border whitespace-nowrap',
                 useAI ? 'bg-purple-50 border-purple-300 text-purple-700 dark:bg-purple-500/10 dark:border-purple-500/40 dark:text-purple-400'
                       : 'bg-surface-50 border-surface-200 text-surface-500 hover:border-surface-300 dark:bg-surface-800 dark:border-surface-700 dark:text-surface-400'
               )}>
