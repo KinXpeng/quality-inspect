@@ -27,7 +27,7 @@ frontend/vite.config.ts.timestamp-*.mjs
 
 # === User data and private configuration ===
 # 本地数据库 — 包含用户的 AI key、规则、扫描历史等隐私数据
-# 不会被 git 追踪；新用户首次运行时会自动从 qcheck.db.template 复制
+# 不会被 git 追踪；新用户首次运行时会自动从 quality-inspect.db.template 复制
 *.db
 *.db-journal
 *.db-wal
@@ -51,4 +51,4 @@ frontend/src/assets/images/logo.icns
 # === Tracked files (explicitly NOT ignored) ===
 # 空 schema 模板 — 包含数据库表结构但无任何用户数据，可以提交到 git
 # 供其他开发者 clone 时直接获得预初始化的数据库结构
-!qcheck.db.template
+!quality-inspect.db.template

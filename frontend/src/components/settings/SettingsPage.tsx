@@ -59,7 +59,6 @@ export default function SettingsPage() {
     endpoint: '',
     apiKey: '',
     model: '',
-    enabled: false,
     useFullPath: false,
     maxDeepFiles: 40,
   })
@@ -114,7 +113,6 @@ export default function SettingsPage() {
             model: savedCfg.model || (presets ? presets.model : ''),
             apiKey: savedCfg.apiKey || '',
             useFullPath: savedCfg.useFullPath || false,
-            enabled: savedCfg.enabled || false,
             maxDeepFiles: savedCfg.maxDeepFiles || 40,
           }))
         } else {
@@ -165,7 +163,6 @@ export default function SettingsPage() {
           model: saved.model,
           apiKey: saved.apiKey, // 脱敏 key，但能区分是否配过
           useFullPath: saved.useFullPath || false,
-          enabled: saved.enabled || false,
           maxDeepFiles: saved.maxDeepFiles || 40,
         })
       } else {
@@ -177,7 +174,6 @@ export default function SettingsPage() {
           model: id !== 'custom' && presets ? presets.model : '',
           apiKey: '',
           useFullPath: false,
-          enabled: false,
           maxDeepFiles: 40,
         })
       }
@@ -190,7 +186,6 @@ export default function SettingsPage() {
         model: id !== 'custom' && presets ? presets.model : '',
         apiKey: '',
         useFullPath: false,
-        enabled: false,
         maxDeepFiles: 40,
       })
     }
@@ -214,7 +209,6 @@ export default function SettingsPage() {
       model: '',
       apiKey: '',
       useFullPath: false,
-      enabled: false,
       maxDeepFiles: 40,
     })
     setAllProviderIds([...allProviderIds, name])
@@ -552,26 +546,6 @@ export default function SettingsPage() {
           />
         </div>
 
-        {/* 启用开关 */}
-        <div className="flex items-center justify-between py-2 border-t border-surface-100 dark:border-surface-800">
-          <div>
-            <div className="text-sm font-medium text-surface-700 dark:text-surface-300">启用 AI 检测</div>
-            <div className="text-xs text-surface-400 dark:text-surface-500">扫描时优先使用 AI 智能识别代码问题</div>
-          </div>
-          <button
-            onClick={() => setConfig(p => ({ ...p, enabled: !p.enabled }))}
-            className={clsx(
-              'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',
-              config.enabled ? 'bg-brand-600' : 'bg-surface-300 dark:bg-surface-600'
-            )}
-          >
-            <span className={clsx(
-              'inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform',
-              config.enabled ? 'translate-x-6' : 'translate-x-1'
-            )} />
-          </button>
-        </div>
-
         {/* 操作按钮 */}
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <button onClick={handleSave} disabled={loading} className="btn btn-primary">
@@ -739,7 +713,7 @@ export default function SettingsPage() {
                   setResetMsg('数据库已重置为初始状态')
                   setShowResetConfirm(false)
                   // 刷新设置页数据
-                  setConfig({ provider: 'deepseek', endpoint: '', apiKey: '', model: '', enabled: false, useFullPath: false, maxDeepFiles: 40 })
+                  setConfig({ provider: 'deepseek', endpoint: '', apiKey: '', model: '', useFullPath: false, maxDeepFiles: 40 })
                   setAllProviderIds([])
                   setSaved(false)
                   setTestResult('idle')

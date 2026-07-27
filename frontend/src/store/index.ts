@@ -88,7 +88,7 @@ function applyDarkClass(isDark: boolean, animate = false) {
   document.documentElement.classList.toggle('dark', isDark)
 }
 
-const THEME_KEY = 'qcheck-theme'
+const THEME_KEY = 'quality-inspect-theme'
 
 function readStoredTheme(): 'light' | 'dark' | 'system' {
   const raw = localStorage.getItem(THEME_KEY)
@@ -121,7 +121,7 @@ export const useStore = create<AppState>((set, get) => ({
       const rules = await api.getBuiltinRules()
       set({ builtinRules: rules })
     } catch (err) {
-      console.error('[QCheck] Failed to load builtin rules:', err)
+      console.error('[Quality Inspect] Failed to load builtin rules:', err)
       // 后端未连接时不留空数组，避免按钮被禁用
     }
   },
@@ -171,7 +171,7 @@ export const useStore = create<AppState>((set, get) => ({
       })).filter(d => d.rules.length > 0)
       set({ customRules, ruleDocuments })
     } catch (err) {
-      console.error('[QCheck] Failed to delete custom rule:', err)
+      console.error('[Quality Inspect] Failed to delete custom rule:', err)
     }
   },
   toggleRule: (ruleId) => {
@@ -198,7 +198,7 @@ export const useStore = create<AppState>((set, get) => ({
       set({ scanResult: result, isScanning: false })
     } catch (err) {
       const msg = err instanceof Error ? err.message : '扫描失败，请检查项目路径和后端服务是否正常运行'
-      console.error('[QCheck] Scan failed:', msg)
+      console.error('[Quality Inspect] Scan failed:', msg)
       set({ isScanning: false, scanError: msg })
     }
   },
@@ -209,7 +209,7 @@ export const useStore = create<AppState>((set, get) => ({
       set({ scanResult: result, isScanning: false })
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI 扫描失败，请检查 AI 配置是否正确'
-      console.error('[QCheck] AI scan failed:', msg)
+      console.error('[Quality Inspect] AI scan failed:', msg)
       set({ isScanning: false, scanError: msg })
     }
   },
@@ -239,20 +239,20 @@ export const useStore = create<AppState>((set, get) => ({
       const profiles = await api.getCheckProfiles()
       set({ profiles })
     } catch {
-      const stored = localStorage.getItem('qcheck-profiles')
+      const stored = localStorage.getItem('quality-inspect-profiles')
       if (stored) set({ profiles: JSON.parse(stored) })
     }
   },
   saveProfile: async (profile) => {
     const profiles = [...get().profiles.filter(p => p.id !== profile.id), profile]
     set({ profiles })
-    localStorage.setItem('qcheck-profiles', JSON.stringify(profiles))
+    localStorage.setItem('quality-inspect-profiles', JSON.stringify(profiles))
     try { await api.saveCheckProfile(profile) } catch { /* ignore */ }
   },
   deleteProfile: async (id) => {
     const profiles = get().profiles.filter(p => p.id !== id)
     set({ profiles })
-    localStorage.setItem('qcheck-profiles', JSON.stringify(profiles))
+    localStorage.setItem('quality-inspect-profiles', JSON.stringify(profiles))
     try { await api.deleteCheckProfile(id) } catch { /* ignore */ }
   },
 
@@ -287,7 +287,7 @@ export const useStore = create<AppState>((set, get) => ({
         set({ scanResult: null, qualityReport: null, improvements: [] })
       }
     } catch (err) {
-      console.error('[QCheck] Failed to delete scan record:', err)
+      console.error('[Quality Inspect] Failed to delete scan record:', err)
     }
   },
   loadScanRecord: async (scanId) => {
@@ -297,7 +297,7 @@ export const useStore = create<AppState>((set, get) => ({
       // 同时加载质量报告
       await get().loadQualityReport(scanId)
     } catch (err) {
-      console.error('[QCheck] Failed to load scan record:', err)
+      console.error('[Quality Inspect] Failed to load scan record:', err)
     }
   },
 
@@ -345,7 +345,7 @@ export const useStore = create<AppState>((set, get) => ({
           api.refreshApiBaseUrl()
         }
       } catch (e) {
-        console.warn('[QCheck] Failed to get backend port from electron:', e)
+        console.warn('[Quality Inspect] Failed to get backend port from electron:', e)
       }
     }
 

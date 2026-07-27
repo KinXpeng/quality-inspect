@@ -57,8 +57,6 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		if c != nil && c.Endpoint != "" { providerNames = append(providerNames, name) }
 	}
 	sort.Slice(providerNames, func(i, j int) bool {
-		ci, cj := allCfgs[providerNames[i]], allCfgs[providerNames[j]]
-		if ci.Enabled != cj.Enabled { return ci.Enabled }
 		return providerNames[i] < providerNames[j]
 	})
 	unmaskedCfgs := make([]*models.AIConfig, 0, len(providerNames))

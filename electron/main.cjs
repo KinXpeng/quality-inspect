@@ -58,13 +58,13 @@ function startBackend() {
 			__dirname,
 			'..',
 			'dist-backend',
-			isWin ? 'qcheck-server.exe' : 'qcheck-server'
+			isWin ? 'quality-inspect-server.exe' : 'quality-inspect-server'
 		)
 	} else {
 		backendPath = path.join(
 			process.resourcesPath,
 			'backend',
-			isWin ? 'qcheck-server.exe' : 'qcheck-server'
+			isWin ? 'quality-inspect-server.exe' : 'quality-inspect-server'
 		)
 		// 生产模式下前端 dist 在同级目录
 		frontendDir = path.join(process.resourcesPath, 'dist')
@@ -77,11 +77,11 @@ function startBackend() {
 		args.push('-serve', '-frontend-dir', frontendDir.replace(/\\/g, '/'))
 	}
 
-	console.log(`[QCheck] Starting backend: ${backendPath} ${args.join(' ')}`)
+	console.log(`[Quality Inspect] Starting backend: ${backendPath} ${args.join(' ')}`)
 
 	if (!fs.existsSync(backendPath)) {
 		const msg = `后端可执行文件不存在：\n${backendPath}\n\n请先运行：npm run build:backend`
-		console.error('[QCheck]', msg)
+		console.error('[Quality Inspect]', msg)
 		dialog.showErrorBox('后端启动失败', msg)
 		return
 	}
@@ -104,7 +104,7 @@ function startBackend() {
 			const port = readPortFile()
 			if (port && port !== actualBackendPort) {
 				actualBackendPort = port
-				console.log(`[QCheck] Detected backend port: ${actualBackendPort}`)
+				console.log(`[Quality Inspect] Detected backend port: ${actualBackendPort}`)
 				// 通知渲染进程端口已变更
 				if (mainWindow && !mainWindow.isDestroyed()) {
 					mainWindow.webContents.send('backend-port-changed', actualBackendPort)
@@ -123,12 +123,12 @@ function startBackend() {
 
 		backendProcess.on('error', err => {
 			const msg = `无法启动后端：${err.message}\n路径：${backendPath}`
-			console.error('[QCheck]', msg)
+			console.error('[Quality Inspect]', msg)
 			dialog.showErrorBox('后端启动失败', msg)
 		})
 
 		backendProcess.on('close', code => {
-			console.log('[QCheck] Backend exited with code:', code)
+			console.log('[Quality Inspect] Backend exited with code:', code)
 			if (code !== 0 && code !== null) {
 				dialog.showErrorBox(
 					'后端异常退出',
@@ -137,14 +137,14 @@ function startBackend() {
 			}
 		})
 	} catch (e) {
-		console.error('[QCheck] Backend start error:', e.message)
+		console.error('[Quality Inspect] Backend start error:', e.message)
 		dialog.showErrorBox('后端启动失败', e.message)
 	}
 }
 
 function stopBackend() {
 	if (backendProcess) {
-		console.log('[QCheck] Stopping backend...')
+		console.log('[Quality Inspect] Stopping backend...')
 		backendProcess.kill()
 		backendProcess = null
 	}
@@ -163,7 +163,7 @@ function waitForBackend(maxAttempts = 60) {
 				`http://127.0.0.1:${port}/api/rules/builtin`,
 				res => {
 					if (res.statusCode === 200) {
-						console.log(`[QCheck] Backend is ready on port ${port}`)
+						console.log(`[Quality Inspect] Backend is ready on port ${port}`)
 						resolve()
 					} else if (attempts < maxAttempts) {
 						setTimeout(check, 500)
@@ -243,7 +243,7 @@ function createWindow() {
 		height: 900,
 		minWidth: 1024,
 		minHeight: 680,
-		title: 'QCheck - 代码质量检测',
+		title: 'Quality Inspect - 代码质量检测',
 		// macOS: 显示原生红绿灯按钮（close/minimize/zoom）
 		// Windows/Linux: 无效果，使用完全自定义的窗口控制按钮
 		titleBarStyle: 'hidden',
@@ -322,9 +322,9 @@ app.whenReady().then(async () => {
 		startBackend()
 		try {
 			await waitForBackend()
-		} catch (err) {
-			console.error('[QCheck] Backend wait error:', err.message)
-		}
+	} catch (err) {
+		console.error('[Quality Inspect] Backend wait error:', err.message)
+	}
 	}
 	createWindow()
 

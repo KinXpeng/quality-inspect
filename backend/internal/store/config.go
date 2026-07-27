@@ -40,8 +40,6 @@ func (s *Store) GetAIConfig() (*models.AIConfig, error) {
 			cfg.Model = v
 		case "use_full_path":
 			cfg.UseFullPath = strings.ToLower(v) == "true"
-		case "enabled":
-			cfg.Enabled = strings.ToLower(v) == "true"
 		case "max_deep_files":
 			fmt.Sscanf(v, "%d", &cfg.MaxDeepFiles)
 		}
@@ -80,7 +78,6 @@ func (s *Store) SaveAIConfig(cfg models.AIConfig) error {
 		"endpoint":       cfg.Endpoint,
 		"model":          cfg.Model,
 		"use_full_path":  fmt.Sprintf("%t", cfg.UseFullPath),
-		"enabled":        fmt.Sprintf("%t", cfg.Enabled),
 		"max_deep_files": fmt.Sprintf("%d", cfg.MaxDeepFiles),
 	}
 	for k, v := range pairs {
@@ -154,14 +151,10 @@ func (s *Store) MigrateLegacyAIConfig() error {
 	if cfg.UseFullPath {
 		useFullPath = 1
 	}
-	enabled := 0
-	if cfg.Enabled {
-		enabled = 1
-	}
 	_, err = s.db.Exec(`INSERT OR REPLACE INTO ai_provider_configs
-		(provider, endpoint, api_key, model, use_full_path, enabled, max_deep_files)
-		VALUES (?,?,?,?,?,?,?)`,
-		cfg.Provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, enabled, 40)
+		(provider, endpoint, api_key, model, use_full_path, max_deep_files)
+		VALUES (?,?,?,?,?,?)`,
+		cfg.Provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, 40)
 	return err
 }
 
@@ -192,8 +185,6 @@ func (s *Store) getAIConfigLocked() (*models.AIConfig, error) {
 			cfg.Model = v
 		case "use_full_path":
 			cfg.UseFullPath = strings.ToLower(v) == "true"
-		case "enabled":
-			cfg.Enabled = strings.ToLower(v) == "true"
 		case "max_deep_files":
 			fmt.Sscanf(v, "%d", &cfg.MaxDeepFiles)
 		}
@@ -210,12 +201,12 @@ func (s *Store) GetProviderConfig(provider string) (*models.AIConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	row := s.db.QueryRow(`SELECT endpoint, api_key, model, use_full_path, enabled, max_deep_files
+	row := s.db.QueryRow(`SELECT endpoint, api_key, model, use_full_path, max_deep_files
 		FROM ai_provider_configs WHERE provider=?`, provider)
 
 	cfg := &models.AIConfig{Provider: provider}
-	var useFullPath, enabled int
-	err := row.Scan(&cfg.Endpoint, &cfg.APIKey, &cfg.Model, &useFullPath, &enabled, &cfg.MaxDeepFiles)
+	var useFullPath int
+	err := row.Scan(&cfg.Endpoint, &cfg.APIKey, &cfg.Model, &useFullPath, &cfg.MaxDeepFiles)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -223,7 +214,6 @@ func (s *Store) GetProviderConfig(provider string) (*models.AIConfig, error) {
 		return nil, err
 	}
 	cfg.UseFullPath = useFullPath != 0
-	cfg.Enabled = enabled != 0
 	return cfg, nil
 }
 
@@ -236,15 +226,11 @@ func (s *Store) SaveProviderConfig(provider string, cfg models.AIConfig) error {
 	if cfg.UseFullPath {
 		useFullPath = 1
 	}
-	enabled := 0
-	if cfg.Enabled {
-		enabled = 1
-	}
 
 	_, err := s.db.Exec(`INSERT OR REPLACE INTO ai_provider_configs
-		(provider, endpoint, api_key, model, use_full_path, enabled, max_deep_files)
-		VALUES (?,?,?,?,?,?,?)`,
-		provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, enabled, cfg.MaxDeepFiles)
+		(provider, endpoint, api_key, model, use_full_path, max_deep_files)
+		VALUES (?,?,?,?,?,?)`,
+		provider, cfg.Endpoint, cfg.APIKey, cfg.Model, useFullPath, cfg.MaxDeepFiles)
 	return err
 }
 
@@ -265,7 +251,7 @@ func (s *Store) GetAllProviderConfigs() (map[string]*models.AIConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled, max_deep_files
+	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, max_deep_files
 		FROM ai_provider_configs`)
 	if err != nil {
 		return nil, err
@@ -275,13 +261,12 @@ func (s *Store) GetAllProviderConfigs() (map[string]*models.AIConfig, error) {
 	result := make(map[string]*models.AIConfig)
 	for rows.Next() {
 		cfg := &models.AIConfig{}
-		var useFullPath, enabled int
+		var useFullPath int
 		if err := rows.Scan(&cfg.Provider, &cfg.Endpoint, &cfg.APIKey, &cfg.Model,
-			&useFullPath, &enabled, &cfg.MaxDeepFiles); err != nil {
+			&useFullPath, &cfg.MaxDeepFiles); err != nil {
 			continue
 		}
 		cfg.UseFullPath = useFullPath != 0
-		cfg.Enabled = enabled != 0
 		// Mask API key
 		if len(cfg.APIKey) > 8 {
 			cfg.APIKey = cfg.APIKey[:4] + "****" + cfg.APIKey[len(cfg.APIKey)-4:]
@@ -294,19 +279,17 @@ func (s *Store) GetAllProviderConfigs() (map[string]*models.AIConfig, error) {
 }
 
 // GetAnyValidProviderConfig returns the first saved provider config that has
-// both a non-empty API key and endpoint. Prioritizes enabled providers
-// so user-selected ones are picked over stale/test data. Unlike
-// GetAllProviderConfigs, the returned key is NOT masked.
+// both a non-empty API key and endpoint. Unlike GetAllProviderConfigs, the
+// returned key is NOT masked.
 // Returns nil, nil if no valid config exists.
 func (s *Store) GetAnyValidProviderConfig() (*models.AIConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	// enabled DESC 让 enabled=1 的供应商排在最前，再按 provider 名字典序
-	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, enabled, max_deep_files
+	rows, err := s.db.Query(`SELECT provider, endpoint, api_key, model, use_full_path, max_deep_files
 		FROM ai_provider_configs
 		WHERE api_key != '' AND endpoint != ''
-		ORDER BY enabled DESC, provider LIMIT 1`)
+		ORDER BY provider LIMIT 1`)
 	if err != nil {
 		return nil, err
 	}
@@ -317,12 +300,11 @@ func (s *Store) GetAnyValidProviderConfig() (*models.AIConfig, error) {
 	}
 
 	cfg := &models.AIConfig{}
-	var useFullPath, enabled int
+	var useFullPath int
 	if err := rows.Scan(&cfg.Provider, &cfg.Endpoint, &cfg.APIKey, &cfg.Model,
-		&useFullPath, &enabled, &cfg.MaxDeepFiles); err != nil {
+		&useFullPath, &cfg.MaxDeepFiles); err != nil {
 		return nil, err
 	}
 	cfg.UseFullPath = useFullPath != 0
-	cfg.Enabled = enabled != 0
 	return cfg, nil
 }

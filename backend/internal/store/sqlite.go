@@ -57,7 +57,7 @@ func ensureDBFromTemplate(dbPath string) error {
 	}
 
 	dir := filepath.Dir(dbPath)
-	templatePath := filepath.Join(dir, "qcheck.db.template")
+	templatePath := filepath.Join(dir, "quality-inspect.db.template")
 	if _, err := os.Stat(templatePath); err != nil {
 		// No template available — sql.Open will create an empty db and migrate() adds schema.
 		return nil

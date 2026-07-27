@@ -141,7 +141,7 @@ export default function DashboardPage() {
               </div>
 
               <h1 className="text-3xl lg:text-4xl font-extrabold text-surface-900 dark:text-surface-100 tracking-tight mb-4 leading-tight">
-                欢迎使用 <span className="text-gradient-cyber">QCheck</span>
+                欢迎使用 <span className="text-gradient-cyber">Quality Inspect</span>
               </h1>
               <p className="text-[15px] text-surface-500 dark:text-surface-400 leading-relaxed mb-8 max-w-md mx-auto lg:mx-0">
                 智能代码质量检测平台，支持 React / Vue / 小程序等主流框架，一键生成专业质量报告

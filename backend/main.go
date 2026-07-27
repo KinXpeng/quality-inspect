@@ -81,7 +81,7 @@ func main() {
 	if envPort := os.Getenv("PORT"); envPort != "" {
 		fmt.Sscanf(envPort, "%d", &port)
 	}
-	if os.Getenv("QCHECK_SERVE") == "true" {
+	if os.Getenv("QUALITY_INSPECT_SERVE") == "true" {
 		serveFrontend = true
 	}
 
@@ -104,11 +104,11 @@ func main() {
 		log.Fatal("--serve 已启用但未找到 frontend/dist 目录，请先运行 npm run build:frontend")
 	}
 
-	dbPath := filepath.Join(".", "qcheck.db")
+	dbPath := filepath.Join(".", "quality-inspect.db")
 	if serveFrontend {
 		// In bundled mode, put db next to the executable
 		if exe, err := os.Executable(); err == nil {
-			dbPath = filepath.Join(filepath.Dir(exe), "qcheck.db")
+			dbPath = filepath.Join(filepath.Dir(exe), "quality-inspect.db")
 		}
 	}
 	s, err := store.NewStore(dbPath)
