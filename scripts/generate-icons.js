@@ -3,6 +3,7 @@
  * 打包前自动从 logo.png 生成 logo.ico 和 logo.icns。
  *
  * 使用纯 JS 库 jimp（零原生依赖），在所有平台（macOS / Windows / Linux）均可运行。
+ * 兼容 jimp v0.x（npm 上可能解析到的旧版）和 v1.x（新版）的 API 差异。
  *
  * - logo.ico: 含 16/32/48/64/96/128/256 共 7 种尺寸，Windows 上各场景清晰
  * - logo.icns: macOS 图标容器，含 32/64/128/256/512/1024 共 6 种 PNG 条目
@@ -10,7 +11,7 @@
  * 用法：node scripts/generate-icons.js
  */
 
-const { Jimp, ResizeStrategy } = require('jimp');
+const jimpModule = require('jimp');
 const toIco = require('to-ico');
 const fs = require('fs');
 const path = require('path');
@@ -22,6 +23,76 @@ const ICO_OUT = path.join(IMAGES_DIR, 'logo.ico');
 const ICNS_OUT = path.join(IMAGES_DIR, 'logo.icns');
 const DOCK_PNG_OUT = path.join(IMAGES_DIR, 'logo-dock.png');
 
+// ── jimp v0.x vs v1.x API 兼容层 ──────────────────────────────
+//
+// jimp v1.x: require('jimp') → { Jimp, ResizeStrategy, ... }，方法返回 Promise
+// jimp v0.x: require('jimp') → Jimp 构造函数本身，方法使用 callback
+//
+// 当锁文件解析到 v0.2.28（旧版）或 v1.6.1（新版）时均能正常工作。
+// 检测：v1.x 的返回值为纯对象且带 .Jimp 属性，v0.x 的返回值是 function。
+
+const isV1 = typeof jimpModule.Jimp === 'function';
+const Jimp = isV1 ? jimpModule.Jimp : jimpModule;          // Jimp 构造函数
+const ResizeStrategy = isV1 ? jimpModule.ResizeStrategy : {}; // v0 无此导出，用空对象兼容
+
+// 将 v0.x callback API 转换为 Promise（v1.x 原生已是 Promise，保持不变）
+function readJimp(src) {
+  if (isV1) return Jimp.read(src);
+  return new Promise((resolve, reject) => {
+    // v0.x 使用构造函数 new Jimp(path, cb) 或 Jimp.read(path, cb) 读取图片
+    new Jimp(src, (err, image) => (err ? reject(err) : resolve(image)));
+  });
+}
+
+function cloneJimp(image) {
+  if (isV1) return image.clone();
+  return new Promise((resolve, reject) => {
+    image.clone((err, cloned) => (err ? reject(err) : resolve(cloned)));
+  });
+}
+
+function resizeJimp(image, opts) {
+  if (isV1) return image.resize(opts);
+  const w = opts.w;
+  const h = opts.h;
+  return new Promise((resolve, reject) => {
+    image.resize(w, h, Jimp.RESIZE_BILINEAR, (err, resized) =>
+      err ? reject(err) : resolve(resized)
+    );
+  });
+}
+
+function createBlank({ data, width, height }) {
+  if (isV1) return Jimp.fromBitmap({ data, width, height });
+  return new Promise((resolve, reject) => {
+    new Jimp(width, height, (err, image) => {
+      if (err) return reject(err);
+      image.bitmap.data = Buffer.from(data);
+      resolve(image);
+    });
+  });
+}
+
+function compositeOnto(canvas, source, x, y) {
+  if (isV1) {
+    canvas.composite(source, x, y);
+    return canvas;
+  }
+  // v0.x 的 composite 直接修改画布，无返回值
+  canvas.composite(source, x, y);
+  return canvas;
+}
+
+function getBufferPNG(image) {
+  if (isV1) return image.getBuffer('image/png');
+  return new Promise((resolve, reject) => {
+    image.getBuffer(Jimp.MIME_PNG, (err, buf) =>
+      err ? reject(err) : resolve(buf)
+    );
+  });
+}
+// ─────────────────────────────────────────────────────────────
+
 /**
  * 将图片 resize 到目标尺寸，保持宽高比并居中（类似 sharp 的 fit: 'contain'）。
  * 透明背景 + 居中放置，确保非正方形原图也能正确处理。
@@ -30,7 +101,7 @@ const DOCK_PNG_OUT = path.join(IMAGES_DIR, 'logo-dock.png');
  *   macOS Dock 图标建议 0.82（四周留 18% padding），Windows 建议 1.0。
  */
 async function resizeContain(src, targetSize, contentScale = 1.0) {
-  const image = await Jimp.read(src);
+  const image = await readJimp(src);
   const w = image.bitmap.width;
   const h = image.bitmap.height;
   const contentSize = Math.round(targetSize * contentScale);
@@ -38,16 +109,17 @@ async function resizeContain(src, targetSize, contentScale = 1.0) {
   const newW = Math.max(1, Math.round(w * scale));
   const newH = Math.max(1, Math.round(h * scale));
 
-  const resized = await image.clone().resize({ w: newW, h: newH, mode: ResizeStrategy.BILINEAR });
+  const cloned = await cloneJimp(image);
+  const resized = await resizeJimp(cloned, { w: newW, h: newH, mode: ResizeStrategy.BILINEAR });
 
   // 全透明背景
   const blank = Buffer.alloc(targetSize * targetSize * 4, 0);
-  const canvas = await Jimp.fromBitmap({ data: blank, width: targetSize, height: targetSize });
+  const canvas = await createBlank({ data: blank, width: targetSize, height: targetSize });
 
   const x = Math.round((targetSize - newW) / 2);
   const y = Math.round((targetSize - newH) / 2);
-  canvas.composite(resized, x, y);
-  return canvas.getBuffer('image/png');
+  compositeOnto(canvas, resized, x, y);
+  return getBufferPNG(canvas);
 }
 
 // ================================================================
