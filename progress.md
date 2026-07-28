@@ -22,3 +22,18 @@
 - Go build 成功
 - 服务器正常启动响应
 - API 契约不变（前端兼容）
+
+## Session 2026-07-28：GitHub Actions 安装包后端缺失
+
+### 调查中
+- 本地运行及本地 Windows 打包正常。
+- Actions 构建与发布成功，但安装后缺少 `resources/backend/qcheck-server.exe`。
+- 正在核对工作流的 Go 构建命令、产物目录、Electron 资源复制配置及发布文件。
+
+### 根因与修复 ✅
+- 根因：Actions 使用显式输出名 `qcheck-server` 构建 Windows 后端，本地脚本则使用 `qcheck-server.exe`；安装包中后端名称与 Electron 运行时查找名称不一致。
+- 已在 CI 矩阵增加 `backend_binary`：Windows 为 `qcheck-server.exe`，macOS 为 `qcheck-server`。
+- Go 构建命令改为输出到 `${{ matrix.backend_binary }}`。
+- 增加打包前源产物校验，以及 Windows 打包后 `resources/backend/qcheck-server.exe` 校验。
+- `.github/workflows/build.yml` 静态检查无错误。
+- 本地 Windows/macOS 构建脚本和 Electron 运行时路径均未修改；等待下一次 Actions 构建产物做最终安装验证。

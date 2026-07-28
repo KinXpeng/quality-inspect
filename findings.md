@@ -104,3 +104,21 @@ WriteTimeout: 60 * time.Second  // main.go:90
 - **正则基线始终返回**：不管 AI 成功/失败/熔断，regex 扫描结果始终在 `issues` 中
 - **AI 是增强层**：AI 失败只是没有增强结果，不影响基础扫描
 - **前端可感知**：通过 `aiStatus` 字段，前端可以显示"AI 分析部分可用"等提示
+
+## 5. GitHub Actions 安装包后端缺失调查（2026-07-28）
+
+### 已确认现象
+- 本地开发和本地打包均正常。
+- GitHub Actions 能成功完成打包并发布安装包。
+- 安装 CI 产物后，Electron 在 `resources/backend/qcheck-server.exe` 查找后端，但文件不存在。
+- 说明前端/Electron 安装成功，问题集中在 CI 生成或复制 `dist-backend` 产物的阶段，而不是应用运行时路径拼接本身。
+- 仓库仅有一个 Actions 工作流：`.github/workflows/build.yml`，CI 差异应集中在该文件。
+
+### 根因定位
+- 本地 Windows 脚本明确执行 `go build -o ../dist-backend/qcheck-server.exe .`，因此安装包中存在 `.exe`。
+- Actions 却统一执行 `go build -o ../dist-backend/qcheck-server .`，即使 `GOOS=windows`，显式 `-o` 指定文件名时也不会可靠地替开发者补上 `.exe`。
+- 因此 CI 的 Windows 安装包实际复制的是 `resources/backend/qcheck-server`，而 Electron 运行时查找 `resources/backend/qcheck-server.exe`，两者文件名不一致。
+- Actions 第 89 行“Go 在 Windows 上自动追加 `.exe` 后缀”的注释假设错误；这也解释了为什么本地包正常而 GitHub 包安装后失败。
+- `electron/main.cjs` 在生产环境 Windows 明确查找 `resources/backend/qcheck-server.exe`，与截图路径完全一致，运行时逻辑正确。
+- `dist-backend/` 被 `.gitignore` 忽略，因此 CI 必须在每次构建中生成名称完全正确的后端文件，不能依赖仓库内已有产物。
+- Go 官方 `cmd/go` 文档确认：Windows `.exe` 自动追加属于默认命名行为；一旦使用 `-o <明确文件名>`，输出会写入指定文件名。因此 Actions 的 `-o ../dist-backend/qcheck-server` 不应依赖自动补后缀。

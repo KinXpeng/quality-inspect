@@ -23,6 +23,7 @@ jobs:
             platform: win
             goarch: amd64
             goos: windows
+            backend_binary: qcheck-server.exe
             electron_arch: x64
             artifact_name: quality-inspect-win-x64
             artifact_pattern: 'dist-electron/*.exe'
@@ -32,6 +33,7 @@ jobs:
             platform: mac
             goarch: amd64
             goos: darwin
+            backend_binary: qcheck-server
             electron_arch: x64
             artifact_name: quality-inspect-mac-x64
             artifact_pattern: 'dist-electron/*.dmg'
@@ -41,6 +43,7 @@ jobs:
             platform: mac
             goarch: arm64
             goos: darwin
+            backend_binary: qcheck-server
             electron_arch: arm64
             artifact_name: quality-inspect-mac-arm64
             artifact_pattern: 'dist-electron/*.dmg'
@@ -86,16 +89,23 @@ jobs:
         env:
           CGO_ENABLED: 0
 
-      # Go 在 Windows 上自动追加 .exe 后缀，与 electron/main.cjs 一致
+      # 显式指定各平台后端文件名：Windows 必须带 .exe，macOS 不带后缀
       - name: Build Go backend (${{ matrix.goarch }})
         run: |
           mkdir -p dist-backend
           cd backend
-          go build -o ../dist-backend/qcheck-server .
+          go build -o ../dist-backend/${{ matrix.backend_binary }} .
         env:
           CGO_ENABLED: 0
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+
+      # 在 Electron 打包前校验运行时所需文件，避免生成“能安装但后端缺失”的包
+      - name: Verify Go backend artifact
+        shell: bash
+        run: |
+          test -f "dist-backend/${{ matrix.backend_binary }}"
+          ls -lh dist-backend/
 
       # ---- Generate icons (logo.ico / logo.icns from logo.png) ----
       # .gitignore 中忽略了这些生成文件，CI 中必须重新生成
@@ -111,6 +121,12 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           # 与 electron-builder 架构参数保持一致（x64 / arm64）
           ARCH: ${{ matrix.electron_arch }}
+
+      # Windows 安装包运行时固定从 resources/backend/qcheck-server.exe 启动后端
+      - name: Verify packaged Windows backend
+        if: matrix.platform == 'win'
+        shell: bash
+        run: test -f "dist-electron/win-unpacked/resources/backend/qcheck-server.exe"
 
       # ---- Upload artifacts ----
       - name: Upload artifacts
