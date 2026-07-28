@@ -153,7 +153,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                     to={item.to}
                     end={item.to === '/'}
                     className={clsx(
-                      'group relative flex items-center gap-3 rounded-lg text-sm font-medium transition-colors duration-150',
+                      'group relative flex items-center gap-3 rounded-lg text-sm font-medium transition-colors duration-150 mb-0.5 last:mb-0',
                       sidebarOpen ? 'px-3 py-2.5' : 'px-3 py-2.5 justify-center',
                       active
                         ? 'bg-brand-50/70 text-brand-700 dark:bg-brand-500/15 dark:text-brand-400'
