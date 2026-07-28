@@ -72,7 +72,7 @@
     },
     "win": {
       "target": "nsis",
-      "signAndEditExecutable": false,
+      "signAndEditExecutable": true,
       "icon": "frontend/src/assets/images/logo.ico"
     },
     "nsis": {
