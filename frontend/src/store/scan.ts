@@ -1,22 +1,33 @@
-// 扫描切片
+// 扫描切片 — 扫描执行、结果和问题选择管理
 import type { AppState } from './types'
 import type { ScanResult, ScanIssue } from '../types'
 import * as api from '../services/api'
 
+/** 扫描切片接口 */
 export interface ScanSlice {
+  /** 扫描结果 */
   scanResult: ScanResult | null
+  /** 是否正在扫描中 */
   isScanning: boolean
+  /** 扫描过程中的错误信息 */
   scanError: string
+  /** 执行普通代码质量扫描 */
   scan: (projectPath: string, ruleIds?: string[], profileId?: string) => Promise<void>
+  /** 执行 AI 增强扫描 */
   scanAI: (projectPath: string, ruleIds?: string[], profileId?: string) => Promise<void>
+  /** 设置扫描错误 */
   setScanError: (msg: string) => void
+  /** 清除扫描错误 */
   clearScanError: () => void
+  /** 当前在右侧详情面板选中的代码问题 */
   selectedIssue: ScanIssue | null
+  /** 设置选中的问题 */
   setSelectedIssue: (issue: ScanIssue | null) => void
 }
 
+/** 创建扫描切片 */
 export function createScanSlice(
-  set: (partial: Partial<AppState>) => void,
+  set: (partial: Partial<AppState> | ((state: AppState) => Partial<AppState>)) => void,
   _get: () => AppState
 ): ScanSlice {
   return {

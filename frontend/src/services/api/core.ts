@@ -19,6 +19,8 @@ function getBaseUrl(): string {
 }
 
 let cachedBaseUrl: string | null = null
+
+/** 获取后端 API 基础地址（缓存的 /api 根路径） */
 export function BASE_URL(): string {
   if (cachedBaseUrl === null) {
     cachedBaseUrl = getBaseUrl()
@@ -26,12 +28,12 @@ export function BASE_URL(): string {
   return cachedBaseUrl
 }
 
-/** 允许在 electron 端口变化时刷新缓存 */
+/** 清除缓存的 baseUrl，Electron 下端口变化后需调用以重新探测 */
 export function refreshApiBaseUrl() {
   cachedBaseUrl = null
 }
 
-/** CancelError is thrown when the user aborts a fetch via AbortController. */
+/** 请求取消异常，当用户通过 AbortController 中止 fetch 时抛出 */
 export class CancelError extends Error {
   constructor(msg: string) {
     super(msg)
@@ -39,6 +41,11 @@ export class CancelError extends Error {
   }
 }
 
+/**
+ * 统一的通用请求函数，封装 fetch 调用。
+ * 自动拼接 BASE_URL、设置 JSON Content-Type、处理异常和业务错误。
+ * 支持通过 signal 参数取消请求。
+ */
 export async function request<T>(path: string, options?: RequestInit & { signal?: AbortSignal }): Promise<T> {
   const res = await fetch(`${BASE_URL()}${path}`, {
     headers: { 'Content-Type': 'application/json' },

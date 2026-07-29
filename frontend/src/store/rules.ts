@@ -1,23 +1,35 @@
-// 规则切片
+// 规则切片 — 内置规则、自定义规则和 Markdown 规则文档管理
 import type { AppState } from './types'
 import type { CheckRule, RuleDocument } from '../types'
 import * as api from '../services/api'
 
+/** 规则切片接口 */
 export interface RulesSlice {
+  /** 内置规则列表 */
   builtinRules: CheckRule[]
+  /** 自定义规则列表 */
   customRules: CheckRule[]
+  /** 规则文档（从 Markdown 解析而来） */
   ruleDocuments: RuleDocument[]
+  /** 加载内置规则 */
   loadBuiltinRules: () => Promise<void>
+  /** 加载自定义规则并按 sourceDoc 归组为文档 */
   loadMdRules: () => Promise<void>
+  /** 添加从 Markdown 解析出的规则和对应文档 */
   addMdRules: (rules: CheckRule[], doc: RuleDocument) => void
+  /** 删除自定义规则，同时更新规则列表和文档 */
   deleteCustomRule: (id: string) => Promise<void>
+  /** 切换指定规则启用/禁用 */
   toggleRule: (ruleId: string) => void
+  /** 获取全部规则（内置 + 自定义） */
   allRules: () => CheckRule[]
+  /** 获取所有已启用的规则 */
   enabledRules: () => CheckRule[]
 }
 
+/** 创建规则切片 */
 export function createRulesSlice(
-  set: (partial: Partial<AppState>) => void,
+  set: (partial: Partial<AppState> | ((state: AppState) => Partial<AppState>)) => void,
   get: () => AppState
 ): RulesSlice {
   return {
@@ -35,6 +47,7 @@ export function createRulesSlice(
     loadMdRules: async () => {
       try {
         const rules = await api.getCustomRules()
+        // 按 sourceDoc 将规则归组为文档
         const docMap = new Map<string, RuleDocument>()
         for (const rule of rules) {
           const docName = rule.sourceDoc || '未命名文档'
@@ -67,6 +80,7 @@ export function createRulesSlice(
       try {
         await api.deleteCustomRule(id)
         const customRules = get().customRules.filter(r => r.id !== id)
+        // 同步更新文档中的规则，移除空文档
         const ruleDocuments = get().ruleDocuments.map(d => ({
           ...d,
           rules: d.rules.filter(r => r.id !== id),
