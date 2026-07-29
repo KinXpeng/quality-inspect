@@ -1,0 +1,12 @@
+// API 服务层 barrel 导出 — 保持向后兼容，所有 import * as api 的使用方式不变
+export { BASE_URL, refreshApiBaseUrl, CancelError } from './core'
+export { scanProject, scanProjectAI } from './scan'
+export { getScanHistory, getScanRecord, deleteScanRecord, getAllScanRecords } from './history'
+export { getBuiltinRules, parseMdRules, optimizeMdRules, getCustomRules, deleteCustomRule, updateRule, renameRuleDoc, resetDatabase } from './rules'
+export { detectProject } from './project'
+export { getQualityReport, getImprovements } from './quality'
+export { exportReport } from './report'
+export { getCheckProfiles, saveCheckProfile, deleteCheckProfile } from './profile'
+export { listDirectory, getCwd, getFsRoots, getCommonPaths, locateDirectory, readFileContext } from './fs'
+export type { FsEntry, FsListResponse, CodeLine } from './fs'
+export { getAIConfig, saveAIConfig, getAllProviderConfigs, deleteProviderConfig, testAIConnection, listAIModels } from './ai'
