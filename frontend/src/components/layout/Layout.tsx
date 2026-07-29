@@ -1,6 +1,7 @@
 import { NavLink, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useStore } from '../../store'
 import {
   LayoutDashboard, FolderOpen, ShieldCheck,
@@ -56,6 +57,15 @@ export default function Layout({ children }: { children: ReactNode }) {
   const setTheme = useStore(s => s.setTheme)
   const darkMode = useStore(s => s.darkMode)
   const backendOnline = useStore(s => s.backendOnline)
+
+  // 收起态 hover tooltip —— 用 portal 渲染到 body，绕过 aside 的 overflow-hidden 裁剪
+  const [tooltip, setTooltip] = useState<{ label: string; x: number; y: number; visible: boolean } | null>(null)
+  const handleEnter = (e: React.MouseEvent<HTMLElement>, label: string) => {
+    if (sidebarOpen) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    setTooltip({ label, x: rect.right + 12, y: rect.top + rect.height / 2, visible: true })
+  }
+  const handleLeave = () => setTooltip(null)
 
   return (
     <div className="flex h-full overflow-hidden bg-surface-50 dark:bg-surface-950">
@@ -152,6 +162,8 @@ export default function Layout({ children }: { children: ReactNode }) {
                     key={item.to}
                     to={item.to}
                     end={item.to === '/'}
+                    onMouseEnter={(e) => handleEnter(e, item.label)}
+                    onMouseLeave={handleLeave}
                     className={clsx(
                       'group relative flex items-center gap-3 rounded-lg text-sm font-medium transition-colors duration-150 mb-0.5 last:mb-0',
                       sidebarOpen ? 'px-3 py-2.5' : 'px-3 py-2.5 justify-center',
@@ -182,8 +194,10 @@ export default function Layout({ children }: { children: ReactNode }) {
         {/* 设置入口 */}
         <NavLink
           to="/settings"
+          onMouseEnter={(e) => handleEnter(e, '设置')}
+          onMouseLeave={handleLeave}
           className={({ isActive }) => clsx(
-            'flex items-center gap-3 rounded-lg text-sm font-medium transition-colors duration-150 mx-3 mb-1',
+            'group relative flex items-center gap-3 rounded-lg text-sm font-medium transition-colors duration-150 mx-3 mb-1',
             sidebarOpen ? 'px-3 py-2.5' : 'px-3 py-2.5 justify-center',
             isActive
               ? 'bg-brand-50/70 text-brand-700 dark:bg-brand-500/15 dark:text-brand-400'
@@ -275,6 +289,27 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
         </div>
       </main>
+
+      {/* 收起态 hover tooltip —— 通过 portal 渲染到 body，避免被 aside 的 overflow-hidden 裁剪 */}
+      {createPortal(
+        <span
+          role="tooltip"
+          style={{
+            position: 'fixed',
+            left: tooltip?.x ?? 0,
+            top: tooltip?.y ?? 0,
+            transform: `translateY(-50%) translateX(${tooltip?.visible ? '0' : '-4px'})`,
+            pointerEvents: 'none',
+            opacity: tooltip?.visible ? 1 : 0,
+            transition: 'opacity 150ms ease-out, transform 150ms ease-out',
+          }}
+          className="z-[9999] px-2.5 py-1.5 rounded-md bg-surface-900 dark:bg-surface-100 text-white dark:text-surface-900 text-xs font-medium whitespace-nowrap shadow-lg ring-1 ring-black/5 dark:ring-white/10"
+        >
+          {tooltip?.label}
+          <span className="absolute right-full top-1/2 -translate-y-1/2 border-y-[5px] border-r-[5px] border-y-transparent border-r-surface-900 dark:border-r-surface-100" />
+        </span>,
+        document.body
+      )}
     </div>
   )
 }
