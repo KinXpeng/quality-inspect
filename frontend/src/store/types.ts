@@ -46,6 +46,8 @@ export interface AppState {
   scan: (projectPath: string, ruleIds?: string[], profileId?: string) => Promise<void>
   /** 执行 AI 增强代码质量扫描 */
   scanAI: (projectPath: string, ruleIds?: string[], profileId?: string) => Promise<void>
+  /** 取消正在运行的扫描（前端用：调用 /api/scan/cancel，并清空 scanResult） */
+  cancelScan: () => Promise<void>
   /** 设置扫描错误消息 */
   setScanError: (msg: string) => void
   /** 清除扫描错误 */

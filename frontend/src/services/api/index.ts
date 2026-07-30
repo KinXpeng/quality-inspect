@@ -1,6 +1,6 @@
 // API 服务层 barrel 导出 — 保持向后兼容，所有 import * as api 的使用方式不变
 export { BASE_URL, refreshApiBaseUrl, CancelError, request } from './core'
-export { scanProject, scanProjectAI } from './scan'
+export { scanProject, scanProjectAI, cancelScan } from './scan'
 export { getScanHistory, getScanRecord, deleteScanRecord, getAllScanRecords } from './history'
 export { getBuiltinRules, parseMdRules, optimizeMdRules, getCustomRules, deleteCustomRule, updateRule, renameRuleDoc, resetDatabase } from './rules'
 export { detectProject } from './project'
