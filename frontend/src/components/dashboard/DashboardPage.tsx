@@ -127,7 +127,13 @@ export default function DashboardPage() {
     ).length
   }, [builtinRules, project])
 
-  const projectTypeLabel = project?.projectType === 'backend' ? '后端' : project?.projectType === 'fullstack' ? '全栈' : '前端'
+  // 仪表盘内置规则卡片的尾标：反映当前项目能应用的规则占比
+  // 未选择项目时显示「全栈」，强调工具本身覆盖前后端
+  const projectTypeLabel = project
+    ? (project.projectType === 'backend' ? '后端'
+      : project.projectType === 'fullstack' ? '全栈'
+      : '前端')
+    : '全栈'
 
   const featureCards = [
     { icon: ClipboardPen, title: '内置规则', desc: builtinRules.length > 0 ? `${applicableCount}/${totalBuiltin} 条 · 6 维度 · ${projectTypeLabel}` : '加载中...', color: 'text-brand-600 dark:text-brand-400', bg: 'bg-brand-50 dark:bg-brand-900/30' },
@@ -155,7 +161,7 @@ export default function DashboardPage() {
                 欢迎使用 <span className="text-gradient-cyber">Quality Inspect</span>
               </h1>
               <p className="text-[15px] text-surface-500 dark:text-surface-400 leading-relaxed mb-8 max-w-md mx-auto lg:mx-0">
-                智能代码质量检测平台，支持 React / Vue / 小程序等前端框架，以及 Go / Python / Java 等后端服务，一键生成专业质量报告
+                AI 驱动的<strong className="font-semibold text-surface-700 dark:text-surface-200">全栈代码质量审查平台</strong>——原生支持<strong className="font-semibold text-brand-600 dark:text-brand-400">前端</strong>（React / Vue / Angular / Svelte / 小程序）与<strong className="font-semibold text-purple-600 dark:text-purple-400">后端</strong>（Go / Python / Java / Rust / PHP / Ruby / .NET）共 100+ 项规则，基于上下文感知自动定位违规、给出可执行的修复建议与六维度质量评分。
               </p>
 
               <Link
