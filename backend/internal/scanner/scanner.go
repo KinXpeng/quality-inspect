@@ -138,13 +138,18 @@ func DetectProject(projectPath string) (*models.ProjectInfo, error) {
 	}
 
 	project := &models.ProjectInfo{
-		Path:      absPath,
-		Framework: models.FrameworkUnknown,
-		Languages: make([]string, 0),
+		Path:        absPath,
+		Framework:   models.FrameworkUnknown,
+		ProjectType: models.ProjectUnknown,
+		Languages:   make([]string, 0),
 	}
 
-	// Detect project name from directory name
+	// Detect project name from directory name (fallback)
 	project.Name = filepath.Base(absPath)
+
+	// Detect project type (frontend/backend/fullstack)
+	isFrontend := false
+	isBackend := detectBackendMarkers(absPath)
 
 	// Read package.json if exists
 	pkgPath := filepath.Join(absPath, "package.json")
@@ -159,26 +164,39 @@ func DetectProject(projectPath string) (*models.ProjectInfo, error) {
 			// Detect framework from dependencies
 			if _, ok := pkg.Dependencies["react"]; ok {
 				project.Framework = models.FrameworkReact
+				isFrontend = true
 			}
 			if _, ok := pkg.Dependencies["vue"]; ok {
 				project.Framework = models.FrameworkVue
+				isFrontend = true
 			}
 			if _, ok := pkg.Dependencies["@angular/core"]; ok {
 				project.Framework = models.FrameworkAngular
+				isFrontend = true
 			}
 			if _, ok := pkg.Dependencies["svelte"]; ok {
 				project.Framework = models.FrameworkSvelte
+				isFrontend = true
 			}
 
 			// Also check devDependencies if framework not yet found
 			if project.Framework == models.FrameworkUnknown {
 				if _, ok := pkg.DevDependencies["react"]; ok {
 					project.Framework = models.FrameworkReact
+					isFrontend = true
 				}
 				if _, ok := pkg.DevDependencies["vue"]; ok {
 					project.Framework = models.FrameworkVue
+					isFrontend = true
 				}
 			}
+
+			// A project with package.json is always at least frontend
+			if project.Framework != models.FrameworkUnknown {
+				isFrontend = true
+			}
+			// Even with framework=unknown, package.json presence suggests frontend
+			isFrontend = true
 
 			// Detect build tool
 			if _, ok := pkg.DevDependencies["vite"]; ok {
@@ -286,5 +304,65 @@ func DetectProject(projectPath string) (*models.ProjectInfo, error) {
 	}
 	project.ScannedFiles = scannedFiles
 
+	// Determine project type
+	if isFrontend && isBackend {
+		project.ProjectType = models.ProjectFullstack
+	} else if isBackend {
+		project.ProjectType = models.ProjectBackend
+	} else if isFrontend {
+		project.ProjectType = models.ProjectFrontend
+	} else {
+		// Default to frontend for unknown (the tool is primarily frontend-focused)
+		project.ProjectType = models.ProjectFrontend
+	}
+
 	return project, nil
+}
+
+// detectBackendMarkers checks for backend project indicator files
+func detectBackendMarkers(projectPath string) bool {
+	backendFiles := []string{
+		"go.mod",             // Go
+		"go.sum",
+		"requirements.txt",   // Python
+		"pyproject.toml",
+		"Pipfile",
+		"setup.py",
+		"pom.xml",            // Java / Maven
+		"build.gradle",       // Java / Gradle
+		"build.gradle.kts",
+		"Cargo.toml",         // Rust
+		"composer.json",      // PHP
+		"Gemfile",            // Ruby
+		"*.csproj",           // .NET
+		"*.sln",
+	}
+	for _, marker := range backendFiles {
+		if strings.Contains(marker, "*") {
+			// Glob pattern: check if any matching file exists
+			matches, _ := filepath.Glob(filepath.Join(projectPath, marker))
+			if len(matches) > 0 {
+				return true
+			}
+		} else {
+			if _, err := os.Stat(filepath.Join(projectPath, marker)); err == nil {
+				return true
+			}
+		}
+	}
+	// Also check for Go/Python/Java files in top-level directories
+	entries, err := os.ReadDir(projectPath)
+	if err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			ext := strings.ToLower(filepath.Ext(name))
+			if ext == ".go" || ext == ".py" || ext == ".java" || ext == ".rs" || ext == ".rb" {
+				return true
+			}
+		}
+	}
+	return false
 }

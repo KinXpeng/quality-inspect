@@ -29,10 +29,13 @@ export interface AIConfig {
 
 export type Severity = 'error' | 'warning' | 'info' | 'hint'
 
+export type ProjectType = 'frontend' | 'backend' | 'fullstack' | 'unknown'
+
 export interface CheckRule {
   id: string
   name: string
   category: RuleCategory
+  projectType: ProjectType
   severity: Severity
   description: string
   /** 适用文件 glob 模式 */
@@ -55,32 +58,20 @@ export interface CheckRule {
 }
 
 export type RuleCategory =
-  | 'html-semantic'
-  | 'html-a11y'
-  | 'html-seo'
-  | 'css-style'
-  | 'css-performance'
-  | 'css-responsive'
-  | 'js-ts'
-  | 'react'
-  | 'vue'
-  | 'engineering'
+  | 'code-standard'
+  | 'potential-defect'
+  | 'performance'
   | 'security'
-  | 'quality'
+  | 'maintainability'
+  | 'engineering'
 
 export const RULE_CATEGORY_LABELS: Record<RuleCategory, string> = {
-  'html-semantic': 'HTML 语义化',
-  'html-a11y': '可访问性',
-  'html-seo': 'SEO 基础',
-  'css-style': 'CSS 规范',
-  'css-performance': 'CSS 性能',
-  'css-responsive': '响应式',
-  'js-ts': 'JS/TS 规范',
-  'react': 'React 专项',
-  'vue': 'Vue 专项',
-  'engineering': '工程化',
+  'code-standard': '代码规范',
+  'potential-defect': '潜在缺陷',
+  'performance': '性能',
   'security': '安全',
-  'quality': '质量',
+  'maintainability': '可维护性',
+  'engineering': '工程化',
 }
 
 // ---- 扫描结果 ----
@@ -105,6 +96,7 @@ export interface ProjectInfo {
   name: string
   path: string
   framework: 'react' | 'vue' | 'angular' | 'svelte' | 'miniprogram' | 'unknown'
+  projectType: ProjectType
   languages: string[]
   buildTool: string
   totalFiles: number

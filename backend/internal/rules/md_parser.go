@@ -42,29 +42,44 @@ func ParseMdRules(content, docName string) *models.ParseMdRulesResponse {
 		"建议":     models.SeverityHint,
 	}
 
-	// 分类关键词映射
+	// 分类关键词映射（映射到六大质量维度）
 	categoryKeywords := map[string]models.RuleCategory{
-		"html":       models.CategoryHtmlSemantic,
-		"html语义化": models.CategoryHtmlSemantic,
-		"可访问性":     models.CategoryHtmlA11y,
-		"a11y":      models.CategoryHtmlA11y,
-		"seo":       models.CategoryHtmlSeo,
-		"css":       models.CategoryCssStyle,
-		"样式":       models.CategoryCssStyle,
-		"less":      models.CategoryCssStyle,
-		"scss":      models.CategoryCssStyle,
-		"css性能":   models.CategoryCssPerformance,
-		"响应式":     models.CategoryCssResponsive,
-		"js":        models.CategoryJsTs,
-		"ts":        models.CategoryJsTs,
-		"javascript": models.CategoryJsTs,
-		"typescript": models.CategoryJsTs,
-		"react":     models.CategoryReact,
-		"vue":       models.CategoryVue,
-		"工程化":     models.CategoryEngineering,
+		"html":       models.CategoryCodeStandard,
+		"html语义化": models.CategoryCodeStandard,
+		"css":        models.CategoryCodeStandard,
+		"样式":       models.CategoryCodeStandard,
+		"less":       models.CategoryCodeStandard,
+		"scss":       models.CategoryCodeStandard,
+		"js":         models.CategoryCodeStandard,
+		"ts":         models.CategoryCodeStandard,
+		"javascript": models.CategoryCodeStandard,
+		"typescript": models.CategoryCodeStandard,
+		"react":      models.CategoryCodeStandard,
+		"vue":        models.CategoryCodeStandard,
+		"规范":       models.CategoryCodeStandard,
+		"命名":       models.CategoryCodeStandard,
+		"bug":        models.CategoryPotentialDefect,
+		"缺陷":       models.CategoryPotentialDefect,
+		"错误":       models.CategoryPotentialDefect,
+		"异常":       models.CategoryPotentialDefect,
+		"漏洞":       models.CategoryPotentialDefect,
+		"性能":       models.CategoryPerformance,
+		"performance": models.CategoryPerformance,
+		"优化":       models.CategoryPerformance,
 		"安全":       models.CategorySecurity,
-		"质量":       models.CategoryQuality,
-		"规范":       models.CategoryQuality,
+		"security":   models.CategorySecurity,
+		"xss":        models.CategorySecurity,
+		"注入":       models.CategorySecurity,
+		"可维护":     models.CategoryMaintainability,
+		"维护":       models.CategoryMaintainability,
+		"可读":       models.CategoryMaintainability,
+		"复杂度":     models.CategoryMaintainability,
+		"可访问性":   models.CategoryMaintainability,
+		"a11y":       models.CategoryMaintainability,
+		"seo":        models.CategoryEngineering,
+		"工程化":     models.CategoryEngineering,
+		"工程":       models.CategoryEngineering,
+		"响应式":     models.CategoryMaintainability,
 	}
 
 	// 字段名别名映射（各种写法统一）
@@ -109,7 +124,7 @@ func ParseMdRules(content, docName string) *models.ParseMdRulesResponse {
 				currentRule.Files = []string{"*.tsx", "*.jsx", "*.ts", "*.js", "*.vue", "*.css", "*.scss", "*.less", "*.html"}
 			}
 			if currentRule.Category == "" {
-				currentRule.Category = models.CategoryQuality
+				currentRule.Category = models.CategoryCodeStandard
 			}
 			if currentRule.Message == "" {
 				currentRule.Message = currentRule.Description

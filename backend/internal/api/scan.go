@@ -463,7 +463,7 @@ func (r *Router) runAIAnalysis(
 			}
 			category := rule.Category
 			if category == "" {
-				category = models.CategoryQuality
+				category = models.CategoryCodeStandard
 			}
 
 			allIssues = append(allIssues, models.ScanIssue{
@@ -749,14 +749,6 @@ func filterRulesByFile(filePath string, rules []models.CheckRule) []models.Check
 	if ext == "" && base == "" {
 		return rules
 	}
-	extToCat := map[string][]string{
-		".html": {"html", "html-a11y", "html-semantic", "html-seo", "accessibility"},
-		".vue":  {"vue", "html", "js-ts", "html-a11y", "html-semantic", "html-seo"},
-		".jsx":  {"react", "js-ts", "jsx"}, ".tsx": {"react", "js-ts", "tsx"},
-		".js": {"js-ts", "javascript"}, ".ts": {"js-ts", "typescript"},
-		".css": {"css"}, ".scss": {"css", "scss"},
-	}
-	cats := extToCat[ext]
 	out := make([]models.CheckRule, 0, len(rules))
 	for _, rule := range rules {
 		if len(rule.Files) > 0 {
@@ -772,19 +764,7 @@ func filterRulesByFile(filePath string, rules []models.CheckRule) []models.Check
 			}
 			continue
 		}
-		if len(cats) > 0 {
-			matched := false
-			for _, c := range cats {
-				if strings.EqualFold(string(rule.Category), c) {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				out = append(out, rule)
-			}
-			continue
-		}
+		// Rule has no Files patterns — include it (generic rule, applies to all files)
 		out = append(out, rule)
 	}
 	if len(out) == 0 && len(rules) > 0 {

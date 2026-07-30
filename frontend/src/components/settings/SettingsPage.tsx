@@ -4,7 +4,7 @@ import * as api from '../../services/api'
 import type { AIConfig } from '../../types'
 import {
   Settings, Cpu, Key, Globe, Wifi, CheckCircle2, AlertCircle, Check,
-  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus, RotateCcw, AlertTriangle, FileText, Activity, Sliders, Brain,
+  Loader2, Eye, EyeOff, ChevronDown, ChevronUp, X, RefreshCw, ListFilter, Plus, RotateCcw, AlertTriangle, FileText, Activity, Sliders, Brain, Trash2,
 } from 'lucide-react'
 import clsx from 'clsx'
 import Modal from '../common/Modal'
@@ -230,22 +230,55 @@ export default function SettingsPage() {
     setSaved(false)
   }
 
-  // 删除已保存的自定义供应商（带确认）
-  const handleDeleteProvider = async (name: string) => {
-    if (!confirm(`确认删除供应商 "${name}" 的配置？\n该操作会从数据库删除该供应商的所有设置，且不可恢复。`)) {
-      return
-    }
+  // 删除已保存的自定义供应商（带样式化确认弹窗）
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+
+  const requestDeleteProvider = (name: string) => {
+    setPendingDelete(name)
+  }
+
+  const cancelDeleteProvider = () => {
+    if (deleting) return
+    setPendingDelete(null)
+  }
+
+  const confirmDeleteProvider = async () => {
+    if (!pendingDelete || deleting) return
+    setDeleting(true)
+    const deletingProvider = pendingDelete
+    const isCurrentProvider = config.provider === deletingProvider
     try {
-      await api.deleteProviderConfig(name)
-      // 从本地列表中移除
-      setAllProviderIds(allProviderIds.filter(id => id !== name))
-      // 如果删除的是当前选中的，切换到 deepseek
-      if (config.provider === name) {
-        const firstPreset = 'deepseek'
-        selectProvider(firstPreset)
+      if (isCurrentProvider) {
+        // 关键：如果要删除的是当前激活的供应商，必须先在本地把 config 切到
+        // deepseek 并持久化，否则后续的 selectProvider('deepseek') 会在内部
+        // 调用 api.saveAIConfig(config) 时把被删除的 ClaudeCode 又重新写回数据库，
+        // 导致「删除后切走再回来供应商又出现」的诡异 Bug。
+        const presets = PROVIDERS.find(p => p.id === 'deepseek')
+        const deepseekConfig: AIConfig = {
+          provider: 'deepseek',
+          endpoint: presets?.endpoint || '',
+          model: presets?.model || '',
+          apiKey: '',
+          useFullPath: false,
+          maxDeepFiles: 100,
+          timeoutEnabled: false,
+          timeoutSeconds: 60,
+        }
+        setConfig(deepseekConfig)
+        // 持久化新的空配置（同时写到 ai_config 和 ai_provider_configs）
+        await api.saveAIConfig(deepseekConfig)
       }
+      // 从数据库删除目标供应商
+      await api.deleteProviderConfig(deletingProvider)
+      // 从本地列表中移除
+      setAllProviderIds(allProviderIds.filter(id => id !== deletingProvider))
+      setPendingDelete(null)
+      setSaved(false)
     } catch (err: any) {
       alert('删除失败：' + (err?.message || '未知错误'))
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -356,7 +389,7 @@ export default function SettingsPage() {
                         {providerLabel(id)}
                       </button>
                       <button
-                        onClick={() => handleDeleteProvider(id)}
+                        onClick={() => requestDeleteProvider(id)}
                         title="删除该供应商配置"
                         className="ml-0.5 p-0.5 rounded text-surface-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors"
                       >
@@ -799,6 +832,62 @@ export default function SettingsPage() {
             >
               {resetting ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
               {resetting ? '重置中…' : '确认重置'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 删除供应商确认弹窗 */}
+      <Modal open={!!pendingDelete} onClose={cancelDeleteProvider}>
+        <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-md animate-scale-in overflow-hidden">
+          {/* 顶部红色装饰条 */}
+          <div className="h-1 bg-gradient-to-r from-red-400 via-red-500 to-orange-500" />
+          <div className="px-6 pt-5 pb-2 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-red-50 dark:bg-red-500/10 flex items-center justify-center flex-shrink-0">
+              <Trash2 size={20} className="text-red-600 dark:text-red-400" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-semibold text-surface-900 dark:text-surface-100">删除供应商配置</h3>
+              <p className="text-xs text-surface-500 dark:text-surface-400">操作不可撤销，请确认无误</p>
+            </div>
+          </div>
+          <div className="px-6 pb-5 space-y-3">
+            <p className="text-sm text-surface-600 dark:text-surface-400 leading-relaxed">
+              即将从数据库中删除以下供应商的全部配置：
+            </p>
+            {pendingDelete && (
+              <div className="rounded-lg bg-red-50/60 dark:bg-red-500/5 border border-red-200/60 dark:border-red-500/20 px-3.5 py-2.5 flex items-center gap-3">
+                <Globe size={16} className="text-red-600 dark:text-red-400 flex-shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-red-900 dark:text-red-300 break-all">{pendingDelete}</div>
+                  <div className="text-[11px] text-red-700/70 dark:text-red-400/70">API 地址、模型名称、API Key 等全部设置</div>
+                </div>
+              </div>
+            )}
+            {config.provider === pendingDelete && (
+              <div className="text-[11px] text-amber-700 dark:text-amber-400 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200/60 dark:border-amber-700/40">
+                该供应商当前正在使用，删除后将自动切换到 DeepSeek
+              </div>
+            )}
+            <div className="text-[11px] text-surface-400 dark:text-surface-500 px-1">
+              提示：删除后可重新添加同名供应商
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 px-6 py-3 border-t border-surface-100 dark:border-surface-800 bg-surface-50/50 dark:bg-surface-800/30">
+            <button
+              onClick={cancelDeleteProvider}
+              disabled={deleting}
+              className="btn btn-secondary btn-sm"
+            >
+              取消
+            </button>
+            <button
+              onClick={confirmDeleteProvider}
+              disabled={deleting}
+              className="btn btn-danger btn-sm"
+            >
+              {deleting ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+              {deleting ? '删除中…' : '确认删除'}
             </button>
           </div>
         </div>

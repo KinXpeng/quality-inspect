@@ -91,11 +91,30 @@ export function createRulesSlice(
       }
     },
     toggleRule: (ruleId) => {
+      const state = get()
+      const allRules = [...state.builtinRules, ...state.customRules]
+      const rule = allRules.find(r => r.id === ruleId)
+      if (!rule) return
+
+      const newEnabled = !rule.enabled
+
+      // Optimistic local update
       const update = (rules: CheckRule[]) =>
-        rules.map(r => r.id === ruleId ? { ...r, enabled: !r.enabled } : r)
+        rules.map(r => r.id === ruleId ? { ...r, enabled: newEnabled } : r)
       set({
-        builtinRules: update(get().builtinRules),
-        customRules: update(get().customRules),
+        builtinRules: update(state.builtinRules),
+        customRules: update(state.customRules),
+      })
+
+      // Persist to backend (fire-and-forget, rollback on failure)
+      api.updateRule({ id: ruleId, enabled: newEnabled }).catch(err => {
+        console.error('[Quality Inspect] Failed to save rule toggle:', err)
+        const rollback = (rules: CheckRule[]) =>
+          rules.map(r => r.id === ruleId ? { ...r, enabled: !newEnabled } : r)
+        set({
+          builtinRules: rollback(get().builtinRules),
+          customRules: rollback(get().customRules),
+        })
       })
     },
     allRules: () => [...get().builtinRules, ...get().customRules],

@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"quality-inspect/internal/models"
@@ -10,8 +11,9 @@ import (
 
 // ----- Seed builtin rules -----
 
-// SeedBuiltinRules inserts builtin rules. Uses INSERT OR REPLACE so
-// re-running is safe and updates any rule that changed in code.
+// SeedBuiltinRules inserts or updates builtin rules.
+// Uses UPSERT: on conflict it updates definition fields but preserves the
+// existing enabled state so user toggle settings survive restarts.
 func (s *Store) SeedBuiltinRules(rules []models.CheckRule) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -22,10 +24,24 @@ func (s *Store) SeedBuiltinRules(rules []models.CheckRule) error {
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO rules
+	stmt, err := tx.Prepare(`INSERT INTO rules
 		(id, name, category, severity, description, files, pattern, message,
 		 suggestion, bad_example, good_example, enabled, source, source_doc, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			name        = excluded.name,
+			category    = excluded.category,
+			severity    = excluded.severity,
+			description = excluded.description,
+			files       = excluded.files,
+			pattern     = excluded.pattern,
+			message     = excluded.message,
+			suggestion  = excluded.suggestion,
+			bad_example = excluded.bad_example,
+			good_example= excluded.good_example,
+			source      = excluded.source,
+			source_doc  = excluded.source_doc,
+			updated_at  = excluded.updated_at`)
 	if err != nil {
 		return err
 	}
@@ -54,6 +70,49 @@ func (s *Store) SeedBuiltinRules(rules []models.CheckRule) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// UpdateRule updates specific fields on a rule (whitelist: enabled, severity, category).
+func (s *Store) UpdateRule(id string, updates map[string]interface{}) error {
+	allowed := map[string]bool{
+		"enabled":  true,
+		"severity": true,
+		"category": true,
+	}
+
+	setClauses := make([]string, 0, len(updates)+1)
+	args := make([]interface{}, 0, len(updates)+2)
+
+	for key, val := range updates {
+		if !allowed[key] {
+			continue
+		}
+		setClauses = append(setClauses, key+" = ?")
+		if key == "enabled" {
+			if b, ok := val.(bool); ok && b {
+				args = append(args, 1)
+			} else {
+				args = append(args, 0)
+			}
+		} else {
+			args = append(args, val)
+		}
+	}
+
+	if len(setClauses) == 0 {
+		return fmt.Errorf("no valid fields to update for rule %s", id)
+	}
+
+	setClauses = append(setClauses, "updated_at = ?")
+	args = append(args, time.Now().Format(time.RFC3339))
+	args = append(args, id)
+
+	query := fmt.Sprintf("UPDATE rules SET %s WHERE id = ?", strings.Join(setClauses, ", "))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(query, args...)
+	return err
 }
 
 // ResetAllRulesEnabled updates all rules to the given enabled state.

@@ -38,9 +38,8 @@ func NewRouter(s *store.Store) *Router {
 	if err := s.SeedBuiltinRules(rules.GetBuiltinRules()); err != nil {
 		log.Println("[Router] WARN: seed builtin rules:", err)
 	}
-	if err := s.ResetAllRulesEnabled(false); err != nil {
-		log.Println("[Router] WARN: reset rules enabled:", err)
-	}
+	// SeedBuiltinRules now uses UPSERT that preserves existing enabled state,
+	// so we no longer reset all rules to disabled on each startup.
 
 	r.setupRoutes()
 	return r

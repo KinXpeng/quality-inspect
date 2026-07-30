@@ -12,22 +12,16 @@ const (
 	SeverityHint    Severity = "hint"
 )
 
-// RuleCategory 规则分类
+// RuleCategory 规则分类（六大质量维度）
 type RuleCategory string
 
 const (
-	CategoryHtmlSemantic   RuleCategory = "html-semantic"
-	CategoryHtmlA11y       RuleCategory = "html-a11y"
-	CategoryHtmlSeo        RuleCategory = "html-seo"
-	CategoryCssStyle       RuleCategory = "css-style"
-	CategoryCssPerformance RuleCategory = "css-performance"
-	CategoryCssResponsive  RuleCategory = "css-responsive"
-	CategoryJsTs           RuleCategory = "js-ts"
-	CategoryReact          RuleCategory = "react"
-	CategoryVue            RuleCategory = "vue"
-	CategoryEngineering    RuleCategory = "engineering"
-	CategorySecurity       RuleCategory = "security"
-	CategoryQuality        RuleCategory = "quality"
+	CategoryCodeStandard    RuleCategory = "code-standard"     // 代码规范
+	CategoryPotentialDefect RuleCategory = "potential-defect"  // 潜在缺陷
+	CategoryPerformance     RuleCategory = "performance"       // 性能
+	CategorySecurity        RuleCategory = "security"          // 安全
+	CategoryMaintainability RuleCategory = "maintainability"   // 可维护性
+	CategoryEngineering     RuleCategory = "engineering"       // 工程化
 )
 
 // QualityGrade 质量等级
@@ -80,6 +74,16 @@ const (
 	FrameworkUnknown     Framework = "unknown"
 )
 
+// ProjectType 项目类型（前端/后端/全栈）
+type ProjectType string
+
+const (
+	ProjectFrontend  ProjectType = "frontend"
+	ProjectBackend   ProjectType = "backend"
+	ProjectFullstack ProjectType = "fullstack"
+	ProjectUnknown   ProjectType = "unknown"
+)
+
 // RuleSource 规则来源
 type RuleSource string
 
@@ -95,6 +99,7 @@ type CheckRule struct {
 	ID          string       `json:"id"`
 	Name        string       `json:"name"`
 	Category    RuleCategory `json:"category"`
+	ProjectType ProjectType  `json:"projectType"` // 适用项目类型: frontend | backend | both
 	Severity    Severity     `json:"severity"`
 	Description string       `json:"description"`
 	Files       []string     `json:"files"`
@@ -131,13 +136,14 @@ type ScanIssue struct {
 
 // ProjectInfo 项目信息
 type ProjectInfo struct {
-	Name         string    `json:"name"`
-	Path         string    `json:"path"`
-	Framework    Framework `json:"framework"`
-	Languages    []string  `json:"languages"`
-	BuildTool    string    `json:"buildTool"`
-	TotalFiles   int       `json:"totalFiles"`
-	ScannedFiles int       `json:"scannedFiles"`
+	Name         string      `json:"name"`
+	Path         string      `json:"path"`
+	Framework    Framework   `json:"framework"`
+	ProjectType  ProjectType `json:"projectType"`
+	Languages    []string    `json:"languages"`
+	BuildTool    string      `json:"buildTool"`
+	TotalFiles   int         `json:"totalFiles"`
+	ScannedFiles int         `json:"scannedFiles"`
 }
 
 // ---- 扫描结果 ----

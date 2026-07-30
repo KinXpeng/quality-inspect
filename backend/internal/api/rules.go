@@ -136,25 +136,19 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 			ruleID = fmt.Sprintf("CUSTOM-AI-%03d", counter)
 		}
 
-		category := models.CategoryQuality
+		category := models.CategoryCodeStandard
 		lowerName := strings.ToLower(v.RuleName + v.Message)
 		switch {
 		case strings.Contains(lowerName, "security") || strings.Contains(lowerName, "password") || strings.Contains(lowerName, "token") || strings.Contains(lowerName, "secret"):
 			category = models.CategorySecurity
-		case strings.Contains(lowerName, "css") || strings.Contains(lowerName, "style"):
-			category = models.CategoryCssStyle
-		case strings.Contains(lowerName, "js") || strings.Contains(lowerName, "typescript") || strings.Contains(lowerName, "javascript"):
-			category = models.CategoryJsTs
-		case strings.Contains(lowerName, "react"):
-			category = models.CategoryReact
-		case strings.Contains(lowerName, "vue"):
-			category = models.CategoryVue
-		case strings.Contains(lowerName, "html") || strings.Contains(lowerName, "semantic"):
-			category = models.CategoryHtmlSemantic
-		case strings.Contains(lowerName, "accessibility") || strings.Contains(lowerName, "a11y") || strings.Contains(lowerName, "可访问"):
-			category = models.CategoryHtmlA11y
-		case strings.Contains(lowerName, "performance") || strings.Contains(lowerName, "性能"):
-			category = models.CategoryCssPerformance
+		case strings.Contains(lowerName, "performance") || strings.Contains(lowerName, "性能") || strings.Contains(lowerName, "慢") || strings.Contains(lowerName, "latency"):
+			category = models.CategoryPerformance
+		case strings.Contains(lowerName, "bug") || strings.Contains(lowerName, "缺陷") || strings.Contains(lowerName, "错误") || strings.Contains(lowerName, "异常") || strings.Contains(lowerName, "null") || strings.Contains(lowerName, "nil") || strings.Contains(lowerName, "race"):
+			category = models.CategoryPotentialDefect
+		case strings.Contains(lowerName, "维护") || strings.Contains(lowerName, "复杂度") || strings.Contains(lowerName, "可读") || strings.Contains(lowerName, "complexity") || strings.Contains(lowerName, "duplicate"):
+			category = models.CategoryMaintainability
+		case strings.Contains(lowerName, "工程") || strings.Contains(lowerName, "build") || strings.Contains(lowerName, "ci") || strings.Contains(lowerName, "deploy"):
+			category = models.CategoryEngineering
 		}
 
 		files := []string{"**/*.{js,jsx,ts,tsx,vue,css,html}"}
@@ -356,6 +350,11 @@ func (r *Router) handleUpdateRule(w http.ResponseWriter, req *http.Request) {
 	ruleID, ok := ruleUpdate["id"].(string)
 	if !ok || ruleID == "" {
 		writeError(w, http.StatusBadRequest, "Rule ID is required")
+		return
+	}
+
+	if err := r.store.UpdateRule(ruleID, ruleUpdate); err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to update rule: "+err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{

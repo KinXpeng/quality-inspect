@@ -64,11 +64,13 @@ export default function DashboardPage() {
   const qualityReport = useStore(s => s.qualityReport)
   const history = useStore(s => s.history)
   const allScanRecords = useStore(s => s.allScanRecords)
+  const builtinRules = useStore(s => s.builtinRules)
   const loadHistory = useStore(s => s.loadHistory)
   const loadQualityReport = useStore(s => s.loadQualityReport)
   const loadAllScanRecords = useStore(s => s.loadAllScanRecords)
   const loadScanRecord = useStore(s => s.loadScanRecord)
   const deleteScanRecord = useStore(s => s.deleteScanRecord)
+  const loadBuiltinRules = useStore(s => s.loadBuiltinRules)
   const chart = useChartTheme()
   const navigate = useNavigate()
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -83,6 +85,7 @@ export default function DashboardPage() {
   useEffect(() => { if (project) loadHistory(project.path) }, [project?.path])
   useEffect(() => { if (scanResult) loadQualityReport(scanResult.id) }, [scanResult?.id])
   useEffect(() => { loadAllScanRecords() }, [])
+  useEffect(() => { loadBuiltinRules() }, [])
 
   const radarData = useMemo(() => {
     if (qualityReport?.dimensions?.length) return qualityReport.dimensions.map(d => ({ subject: d.name, score: d.score }))
@@ -107,8 +110,27 @@ export default function DashboardPage() {
     { label: '最近扫描', value: formatTime(lastScanTime), icon: Calendar, color: 'text-accent-600 dark:text-accent-400', bg: 'bg-accent-50 dark:bg-accent-900/30', barColor: 'bg-accent-500' },
   ]
 
+  // Builtin rules count applicable to current project type
+  const totalBuiltin = builtinRules.length
+  const applicableCount = useMemo(() => {
+    if (!project) return totalBuiltin
+    const pt = project.projectType ?? 'unknown'
+    if (pt === 'frontend' || pt === 'fullstack' || pt === 'unknown') {
+      // Show all: frontend + backend + both
+      return builtinRules.filter(r =>
+        r.projectType === 'frontend' || r.projectType === 'backend' || r.projectType === 'fullstack' || r.projectType === 'unknown'
+      ).length
+    }
+    // Backend: show only backend + fullstack + unknown
+    return builtinRules.filter(r =>
+      r.projectType === 'backend' || r.projectType === 'fullstack' || r.projectType === 'unknown'
+    ).length
+  }, [builtinRules, project])
+
+  const projectTypeLabel = project?.projectType === 'backend' ? '后端' : project?.projectType === 'fullstack' ? '全栈' : '前端'
+
   const featureCards = [
-    { icon: ClipboardPen, title: '内置规则', desc: '36 条覆盖 HTML/CSS/JS/React/Vue', color: 'text-brand-600 dark:text-brand-400', bg: 'bg-brand-50 dark:bg-brand-900/30' },
+    { icon: ClipboardPen, title: '内置规则', desc: builtinRules.length > 0 ? `${applicableCount}/${totalBuiltin} 条 · 6 维度 · ${projectTypeLabel}` : '加载中...', color: 'text-brand-600 dark:text-brand-400', bg: 'bg-brand-50 dark:bg-brand-900/30' },
     { icon: BookOpen, title: 'MD 自定义', desc: '上传 Markdown 自动生成规则', color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-50 dark:bg-amber-900/30' },
     { icon: Gauge, title: '质量评分', desc: '六维度雷达图 S/A/B/C/D 评级', color: 'text-accent-600 dark:text-accent-400', bg: 'bg-accent-50 dark:bg-accent-900/30' },
     { icon: Zap, title: '一键扫描', desc: 'AI 驱动的高精度代码检查', color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/30' },
@@ -133,7 +155,7 @@ export default function DashboardPage() {
                 欢迎使用 <span className="text-gradient-cyber">Quality Inspect</span>
               </h1>
               <p className="text-[15px] text-surface-500 dark:text-surface-400 leading-relaxed mb-8 max-w-md mx-auto lg:mx-0">
-                智能代码质量检测平台，支持 React / Vue / 小程序等主流框架，一键生成专业质量报告
+                智能代码质量检测平台，支持 React / Vue / 小程序等前端框架，以及 Go / Python / Java 等后端服务，一键生成专业质量报告
               </p>
 
               <Link
@@ -148,9 +170,9 @@ export default function DashboardPage() {
               {/* 能力数据 — 横向三列 */}
               <div className="flex items-center justify-center lg:justify-start gap-6 mt-2">
                 {[
-                  { num: '35+', label: '内置规则' },
-                  { num: '8', label: '检测维度' },
-                  { num: '5', label: '报告格式' },
+                  { num: '67+', label: '内置规则' },
+                  { num: '6', label: '检测维度' },
+                  { num: '4', label: '报告格式' },
                 ].map((s, i) => (
                   <div key={s.label} className="flex items-center gap-6">
                     {i > 0 && <span className="w-px h-8 bg-surface-200 dark:bg-surface-800" />}

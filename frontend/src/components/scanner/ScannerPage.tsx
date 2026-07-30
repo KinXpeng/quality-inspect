@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useStore } from '../../store'
 import {
   Search, Zap, Loader2, CheckCircle2, AlertCircle, ChevronDown,
-  ChevronRight, ShieldCheck, Gauge, Atom, Component, FolderOpen,
+  ChevronRight, ShieldCheck, Gauge, Atom, FolderOpen,
   CheckSquare, Square, Layers, FileCode, X, AlertTriangle, Sparkles, ListFilter, Check,
 } from 'lucide-react'
 import clsx from 'clsx'
@@ -15,17 +15,31 @@ import {
   type RuleCategory, type Severity,
 } from '../../types'
 
-type FilterChip = 'all' | 'error' | 'security' | 'performance' | 'react' | 'vue' | 'custom'
+type FilterChip = 'all' | 'error' | 'code-standard' | 'potential-defect' | 'performance' | 'security' | 'maintainability' | 'engineering' | 'custom'
 
 const CHIPS: { id: FilterChip; label: string; icon: typeof Search }[] = [
   { id: 'all', label: '全部检查', icon: CheckSquare },
   { id: 'error', label: '仅 Error 级', icon: AlertCircle },
-  { id: 'security', label: '安全审计', icon: ShieldCheck },
-  { id: 'performance', label: '性能检查', icon: Gauge },
-  { id: 'react', label: 'React 专项', icon: Atom },
-  { id: 'vue', label: 'Vue 专项', icon: Component },
+  { id: 'code-standard', label: '代码规范', icon: FileCode },
+  { id: 'potential-defect', label: '潜在缺陷', icon: AlertTriangle },
+  { id: 'performance', label: '性能', icon: Gauge },
+  { id: 'security', label: '安全', icon: ShieldCheck },
+  { id: 'maintainability', label: '可维护性', icon: Layers },
+  { id: 'engineering', label: '工程化', icon: Atom },
   { id: 'custom', label: '自定义规则', icon: FileCode },
 ]
+
+/** Check whether a rule with given projectType is applicable to the current project type. */
+function matchesProjectType(ruleProjectType: string | undefined, currentProjectType: string): boolean {
+  if (!ruleProjectType || ruleProjectType === 'unknown') return true
+  if (currentProjectType === 'frontend') {
+    return ruleProjectType === 'frontend' || ruleProjectType === 'backend' || ruleProjectType === 'fullstack'
+  }
+  if (currentProjectType === 'backend') {
+    return ruleProjectType === 'backend' || ruleProjectType === 'fullstack'
+  }
+  return true
+}
 
 const SEVERITY_BADGE: Record<Severity, string> = {
   error: 'badge-error',
@@ -162,6 +176,8 @@ function ProfileSelect({
 export default function ScannerPage() {
   const project = useStore(s => s.project)
   const allRules = useStore(s => s.allRules())
+  const builtinRules = useStore(s => s.builtinRules)
+  const customRules = useStore(s => s.customRules)
   const profiles = useStore(s => s.profiles)
   const loadProfiles = useStore(s => s.loadProfiles)
   const isScanning = useStore(s => s.isScanning)
@@ -183,25 +199,61 @@ export default function ScannerPage() {
     loadProfiles()
   }, [])
 
-  // Filtered rules based on chip
+  // Project type for filtering applicable rules
+  const projectType = project?.projectType ?? 'unknown'
+
+  // Preselect all enabled rules matching current project type on mount
+  useEffect(() => {
+    if (!project || builtinRules.length === 0) return
+    const matchingIds = new Set(
+      [...builtinRules, ...customRules]
+        .filter(r => r.enabled && matchesProjectType(r.projectType, projectType))
+        .map(r => r.id)
+    )
+    setSelectedRuleIds(matchingIds)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectType, builtinRules.length, customRules.length])
+
+  // Filtered rules based on chip + project type
   const filteredRules = useMemo(() => {
+    let rules = allRules
+
+    // Filter by chip
     switch (activeChip) {
       case 'error':
-        return allRules.filter(r => r.severity === 'error')
-      case 'security':
-        return allRules.filter(r => r.category === 'security')
+        rules = rules.filter(r => r.severity === 'error')
+        break
+      case 'code-standard':
+        rules = rules.filter(r => r.category === 'code-standard')
+        break
+      case 'potential-defect':
+        rules = rules.filter(r => r.category === 'potential-defect')
+        break
       case 'performance':
-        return allRules.filter(r => r.category === 'css-performance' || r.category === 'quality')
-      case 'react':
-        return allRules.filter(r => r.category === 'react')
-      case 'vue':
-        return allRules.filter(r => r.category === 'vue')
+        rules = rules.filter(r => r.category === 'performance')
+        break
+      case 'security':
+        rules = rules.filter(r => r.category === 'security')
+        break
+      case 'maintainability':
+        rules = rules.filter(r => r.category === 'maintainability')
+        break
+      case 'engineering':
+        rules = rules.filter(r => r.category === 'engineering')
+        break
       case 'custom':
-        return allRules.filter(r => r.source === 'custom-md')
+        rules = rules.filter(r => r.source === 'custom-md')
+        break
       default:
-        return allRules
+        // 'all' - filter by project type
+        break
     }
-  }, [activeChip, allRules])
+
+    // Filter by project type: frontend projects show frontend+both rules, backend shows backend+both
+    rules = rules.filter(r => matchesProjectType(r.projectType, projectType))
+
+    return rules
+  }, [activeChip, allRules, projectType])
 
   // Group filtered rules by category
   const grouped = useMemo(() => {
@@ -254,6 +306,16 @@ export default function ScannerPage() {
       errors: selected.filter(r => r.severity === 'error').length,
     }
   }, [allRules, selectedRuleIds])
+
+  // 已启用规则数（按项目类型过滤）
+  const enabledRulesCount = useMemo(() => {
+    const count = new Set(
+      [...builtinRules, ...customRules]
+        .filter(r => r.enabled && matchesProjectType(r.projectType, projectType))
+        .map(r => r.id)
+    ).size
+    return count
+  }, [builtinRules, customRules, projectType])
 
   // 方案统计：若选中了方案，按其筛选条件预估应用规则数（前端只做粗略统计）
   const profileStats = useMemo(() => {
@@ -606,6 +668,23 @@ export default function ScannerPage() {
           <ProfileSelect profiles={profiles} value={selectedProfileId} onChange={setSelectedProfileId} />
         </div>
         <div className="flex items-center gap-3 flex-shrink-0 flex-wrap">
+          {/* 已启用规则统计 */}
+          {!profileStats && enabledRulesCount > 0 && (
+            <div className="flex items-center gap-1 text-xs whitespace-nowrap px-3 py-1.5 rounded-lg bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800">
+              <CheckCircle2 size={12} className="text-green-600 dark:text-green-400" />
+              <span className="text-green-700 dark:text-green-400">
+                已启用 <span className="font-semibold tabular-nums">{enabledRulesCount}</span> 条
+              </span>
+            </div>
+          )}
+          {!profileStats && enabledRulesCount === 0 && builtinRules.length > 0 && (
+            <div className="flex items-center gap-1 text-xs whitespace-nowrap px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
+              <AlertTriangle size={12} className="text-amber-600 dark:text-amber-400" />
+              <span className="text-amber-700 dark:text-amber-400">
+                暂未启用任何规则
+              </span>
+            </div>
+          )}
           {/* 规则来源统计 —— 选方案时按方案统计，否则按手动选择统计 */}
           <div className="flex items-center gap-2 text-xs whitespace-nowrap px-3 py-1.5 rounded-lg bg-surface-50 dark:bg-surface-800/60 border border-surface-100 dark:border-surface-700/50">
             <ListFilter size={12} className="text-surface-400 dark:text-surface-500" />

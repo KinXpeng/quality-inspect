@@ -7,20 +7,14 @@ import (
 	"quality-inspect/internal/models"
 )
 
-// Dimension categories mapping
+// Dimension categories mapping (1:1, each category maps to a dimension of the same name)
 var categoryToDimension = map[models.RuleCategory]string{
-	models.CategoryHtmlSemantic:   "代码规范",
-	models.CategoryHtmlA11y:       "可维护性",
-	models.CategoryHtmlSeo:        "工程化",
-	models.CategoryCssStyle:       "代码规范",
-	models.CategoryCssPerformance: "性能",
-	models.CategoryCssResponsive:  "可维护性",
-	models.CategoryJsTs:           "代码规范",
-	models.CategoryReact:          "代码规范",
-	models.CategoryVue:            "代码规范",
-	models.CategoryEngineering:    "工程化",
-	models.CategorySecurity:       "安全",
-	models.CategoryQuality:        "可维护性",
+	models.CategoryCodeStandard:    "代码规范",
+	models.CategoryPotentialDefect: "潜在缺陷",
+	models.CategoryPerformance:     "性能",
+	models.CategorySecurity:        "安全",
+	models.CategoryMaintainability: "可维护性",
+	models.CategoryEngineering:     "工程化",
 }
 
 // Severity deductions

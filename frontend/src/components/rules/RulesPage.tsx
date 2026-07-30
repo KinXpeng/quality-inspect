@@ -553,7 +553,7 @@ const MD_SPEC_SAMPLE = `# 前端代码质量检查规则
 
 - **匹配文件**: *.tsx, *.jsx, *.ts, *.js, *.vue
 - **匹配模式**: console\\.(log|debug|info)\\s*\\(
-- **分类**: quality
+- **分类**: code-standard
 - **等级**: error
 - **说明**: 生产代码中不应使用 console.log，应使用统一的日志工具
 - **修复建议**: 移除 console.log 或替换为项目统一的 logger
@@ -573,7 +573,7 @@ logger.debug("debug info");
 
 - **匹配文件**: *.tsx, *.jsx, *.ts, *.js, *.vue
 - **匹配模式**: \\bvar\\s+
-- **分类**: quality
+- **分类**: code-standard
 - **等级**: warning
 - **说明**: 使用 let 或 const 替代 var，避免变量提升导致的问题
 - **修复建议**: 将 var 替换为 let（可变变量）或 const（不可变变量）
@@ -658,7 +658,7 @@ function MdSpecModal({ open, onClose }: { open: boolean; onClose: () => void }) 
               <div className="text-xs font-semibold text-surface-700 dark:text-surface-300 mb-1.5">④ 默认值</div>
               <div className="text-[11px] text-surface-500 dark:text-surface-400 leading-relaxed">
                 省略 <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">等级</code> 默认 warning；
-                省略 <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">分类</code> 默认 quality
+                省略 <code className="px-1 py-0.5 rounded bg-surface-200/60 dark:bg-surface-700 text-[10px]">分类</code> 默认 code-standard
               </div>
             </div>
           </div>
@@ -671,7 +671,7 @@ function MdSpecModal({ open, onClose }: { open: boolean; onClose: () => void }) 
                 {[
                   { name: '匹配模式', aliases: '匹配模式 / pattern / regex / 正则' },
                   { name: '匹配文件', aliases: '匹配文件 / files / 适用文件 / 检查文件' },
-                  { name: '分类',     aliases: '分类 / category / 类型 / 类别（可填中文：html、css、js、react、vue、安全、工程化、质量）' },
+                  { name: '分类',     aliases: '分类 / category / 类型 / 类别（code-standard | potential-defect | performance | security | maintainability | engineering，或中文：代码规范/潜在缺陷/性能/安全/可维护性/工程化）' },
                   { name: '等级',     aliases: '等级 / severity / 级别 / 严重性（error / warning / info / hint 或 错误/警告/提示/建议）' },
                   { name: '说明',     aliases: '说明 / 描述 / description / desc / 详情' },
                   { name: '修复建议', aliases: '修复建议 / suggestion / 修复 / 建议' },
