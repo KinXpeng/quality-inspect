@@ -1055,7 +1055,14 @@ function ScanningView({ projectName }: { projectName: string }) {
           if (ev.aiStatus === 'calling') {
             appendScanLog('info', `🔍 审查中 (${current}/${total}): ${fileName}`)
           } else if (ev.aiStatus === 'success') {
-            appendScanLog('success', `✓ 完成 (${current}/${total}): ${fileName} — ${ev.message || ''}`)
+            // AI 审查完成需要看是否有违规：
+            // - 若 "N 个违规" 中 N > 0，用 warn 级别（橙色），避免误导用户以为"全绿=没问题"
+            // - 若 0 个违规或消息不含违规计数，用 success 级别（绿色）
+            const violationMatch = /\((\d+)\s*个违规\)/.exec(ev.message || '')
+            const hasIssues = violationMatch && parseInt(violationMatch[1], 10) > 0
+            const level = hasIssues ? 'warn' : 'success'
+            const icon = hasIssues ? '⚠' : '✓'
+            appendScanLog(level, `${icon} 完成 (${current}/${total}): ${fileName} — ${ev.message || ''}`)
           } else if (ev.aiStatus === 'failed') {
             appendScanLog('warn', `⚠ 失败 (${current}/${total}): ${fileName} — ${ev.message || ''}`)
           } else if (ev.aiStatus === 'parsing') {

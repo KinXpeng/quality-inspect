@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -769,11 +771,59 @@ func normalizeMessage(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(s), ""))
 }
 
-// enrichMessageIfNeeded 检测 AI 的 message 是否是套用规则模板。
-// 如果是模板文字（与规则 Description/Message 雷同），返回用实际代码上下文生成的描述。
+// lineRefRe 匹配 message 中提到的具体行号，支持：
+//   - "第38行" / "第 38 行"  （中文）
+//   - "line 38" / "Line: 38"   （英文）
+//   - "L38" / "L 38"           （紧凑写法）
+// 用于检测 AI 是否在 message 中引用了与实际验证行不一致的行号。
+var lineRefRe = regexp.MustCompile(`(?:第\s*(\d+)\s*行|line\s*[:\s]*(\d+)|\bL\s*(\d+)\b)`)
+
+// messageMentionsWrongLine 检查 message 中提到的行号是否与 verifiedLine 不一致。
+// 若 message 提到任意一个行号 ≠ verifiedLine（且 verifiedLine > 0），返回 true。
+func messageMentionsWrongLine(msg string, verifiedLine int) bool {
+	if verifiedLine <= 0 {
+		return false
+	}
+	for _, m := range lineRefRe.FindAllStringSubmatch(msg, -1) {
+		var n int
+		var err error
+		switch {
+		case m[1] != "":
+			n, err = strconv.Atoi(m[1])
+		case m[2] != "":
+			n, err = strconv.Atoi(m[2])
+		case m[3] != "":
+			n, err = strconv.Atoi(m[3])
+		}
+		if err != nil || n <= 0 {
+			continue
+		}
+		// 容忍行号差 1（offs-by-one 误差可接受），超过则视为错误
+		if absInt(n-verifiedLine) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func absInt(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
+// enrichMessageIfNeeded 检测 AI 的 message 是否是套用规则模板，
+// 或其引用的行号与实际验证行不一致；若是则返回用代码上下文生成的描述。
 func enrichMessageIfNeeded(aiMsg string, rule models.CheckRule, filePath string, line int, lines []string) string {
 	msg := strings.TrimSpace(aiMsg)
 	if msg == "" {
+		return buildSpecificMessage(rule, filePath, line, lines)
+	}
+
+	// 行号一致性检查：AI 经常引用错误的行号（如 "第31行" 实际在第38行），
+	// 若检测到此类不一致，直接重新生成以保证 message 与代码上下文一致。
+	if messageMentionsWrongLine(msg, line) {
 		return buildSpecificMessage(rule, filePath, line, lines)
 	}
 
@@ -788,7 +838,7 @@ func enrichMessageIfNeeded(aiMsg string, rule models.CheckRule, filePath string,
 		return buildSpecificMessage(rule, filePath, line, lines)
 	}
 
-	// message 中没有提到具体文件/行号/代码片段，很可能是套用模板
+	// message 中没有提到具体文件/行号/代码片段，且很短，很可能是套用模板
 	if !strings.Contains(msg, "行") && !strings.Contains(msg, "line") && len(msg) < 40 {
 		return buildSpecificMessage(rule, filePath, line, lines)
 	}
