@@ -48,11 +48,19 @@ interface IssueGroup {
     column: number
     snippet: string
     message: string
+    suggestion: string
   }>
   /** 受影响的去重文件数 */
   fileCount: number
   /** 出现总次数 */
   count: number
+}
+
+/** 文件内单行问题项，含独立的 message/suggestion */
+interface LineEntry {
+  num: number
+  message: string
+  suggestion: string
 }
 
 export default function ResultsPage() {
@@ -112,6 +120,7 @@ export default function ResultsPage() {
           column: issue.column,
           snippet: issue.snippet,
           message: issue.message,
+          suggestion: issue.suggestion || '',
         })
         existing.count++
         if (!existing.suggestion && issue.suggestion) existing.suggestion = issue.suggestion
@@ -129,6 +138,7 @@ export default function ResultsPage() {
             column: issue.column,
             snippet: issue.snippet,
             message: issue.message,
+            suggestion: issue.suggestion || '',
           }],
           fileCount: 1,
           count: 1,
@@ -557,22 +567,22 @@ function GroupedIssueRow({
   const config = getSeverityConfig(severity)
   const [expanded, setExpanded] = useState(false) // 默认折叠
 
-  // 按文件去重并计算每个文件的命中行
-  const fileMap = new Map<string, { count: number; lines: number[] }>()
+  // 按文件去重并计算每个文件的命中行（含每行独立的 message/suggestion）
+  const fileMap = new Map<string, { count: number; lines: LineEntry[] }>()
   for (const occ of group.occurrences) {
     const existing = fileMap.get(occ.file)
     if (existing) {
       existing.count++
-      existing.lines.push(occ.line)
+      existing.lines.push({ num: occ.line, message: occ.message, suggestion: occ.suggestion || group.suggestion })
     } else {
-      fileMap.set(occ.file, { count: 1, lines: [occ.line] })
+      fileMap.set(occ.file, { count: 1, lines: [{ num: occ.line, message: occ.message, suggestion: occ.suggestion || group.suggestion }] })
     }
   }
   const fileEntries = Array.from(fileMap.entries())
     .map(([file, info]) => ({
       file,
       count: info.count,
-      lines: info.lines.sort((a, b) => a - b),
+      lines: info.lines.sort((a, b) => a.num - b.num),
     }))
     .sort((a, b) => b.count - a.count)
 
@@ -625,10 +635,8 @@ function GroupedIssueRow({
                 lines={entry.lines}
                 count={entry.count}
                 severity={severity}
-                message={group.message}
                 ruleName={group.ruleName}
                 ruleId={group.ruleId}
-                suggestion={group.suggestion}
                 isSelected={selectedIssue?.ruleId === group.ruleId && selectedIssue?.file === entry.file}
                 onSelectIssue={onSelectIssue}
                 onShowCode={onShowCode}
@@ -642,21 +650,19 @@ function GroupedIssueRow({
   )
 }
 
-// 文件级：显示一行行号列表，点击展开代码片段
+// 文件级：显示一行行号列表，点击展开代码片段（每行有独立的 message/suggestion）
 function FileOccurrenceRow({
-  file, fileName, dir, lines, count, severity, message, ruleName, ruleId, suggestion,
+  file, fileName, dir, lines, count, severity, ruleName, ruleId,
   isSelected, onSelectIssue, onShowCode, onCopy,
 }: {
   file: string
   fileName: string
   dir: string
-  lines: number[]
+  lines: LineEntry[]
   count: number
   severity: Severity
-  message: string
   ruleName: string
   ruleId: string
-  suggestion: string
   isSelected: boolean
   onSelectIssue: (i: ScanIssue | null) => void
   onShowCode: (file: string, line: number, ruleName: string, message: string, suggestion: string, severity: Severity) => void
@@ -664,7 +670,7 @@ function FileOccurrenceRow({
 }) {
   const [expanded, setExpanded] = useState(false)
   const config = getSeverityConfig(severity)
-  const lineSummary = summarizeLines(lines)
+  const lineSummary = summarizeLines(lines.map(l => l.num))
 
   const copyAllLines = () => {
     onCopy(`${file}:${lineSummary}`)
@@ -710,7 +716,7 @@ function FileOccurrenceRow({
               复制全部
             </button>
           </div>
-          {lines.map((line, idx) => (
+          {lines.map((entry, idx) => (
             <div
               key={idx}
               className="flex items-center gap-1 px-1 rounded text-[11px] font-mono text-surface-600 dark:text-surface-300 hover:bg-surface-100 dark:hover:bg-surface-800 transition-colors"
@@ -718,16 +724,16 @@ function FileOccurrenceRow({
               <button
                 onClick={(e) => {
                   e.stopPropagation()
-                  onCopy(`${file}:${line}`)
+                  onCopy(`${file}:${entry.num}`)
                 }}
                 className="w-16 py-1.5 px-2 text-left flex-shrink-0 hover:text-brand-600 dark:hover:text-brand-400"
                 title="复制文件:行号"
               >
-                <span className="text-surface-400 dark:text-surface-500">L{line}</span>
+                <span className="text-surface-400 dark:text-surface-500">L{entry.num}</span>
               </button>
               <span className="text-surface-300 dark:text-surface-600 flex-shrink-0">│</span>
               <button
-                onClick={() => onShowCode(file, line, ruleName, message, suggestion, severity)}
+                onClick={() => onShowCode(file, entry.num, ruleName, entry.message, entry.suggestion, severity)}
                 className="flex-1 py-1.5 px-2 text-left truncate text-surface-600 dark:text-surface-400 hover:text-brand-600 dark:hover:text-brand-400 flex items-center gap-1.5 min-w-0"
                 title="查看代码上下文"
               >

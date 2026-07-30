@@ -581,6 +581,11 @@ func (r *Router) runAIAnalysis(
 				category = models.CategoryCodeStandard
 			}
 
+			// 兜底：检测 AI 是否套用了规则模板作为 message/suggestion，
+			// 如果是则用实际代码上下文自动生成更具体的描述。
+			message := enrichMessageIfNeeded(v.Message, rule, rr.path, line, rr.lines)
+			suggestion := enrichSuggestionIfNeeded(v.Suggestion, rule, rr.path, line)
+
 			allIssues = append(allIssues, models.ScanIssue{
 				ID:         fmt.Sprintf("AI-%d", issueOffset),
 				RuleID:     v.RuleID,
@@ -589,8 +594,8 @@ func (r *Router) runAIAnalysis(
 				Severity:   severity,
 				File:       rr.path,
 				Line:       line,
-				Message:    v.Message,
-				Suggestion: v.Suggestion,
+				Message:    message,
+				Suggestion: suggestion,
 				Snippet:    snippet,
 			})
 		}
@@ -758,6 +763,77 @@ func resolveAIViolationLine(fileLines []string, v ai.AIViolation) (line int, sni
 }
 
 func collapseWhitespace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// normalizeMessage 将文本归一化（去空白+小写），用于比对 AI 输出与规则模板。
+func normalizeMessage(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), ""))
+}
+
+// enrichMessageIfNeeded 检测 AI 的 message 是否是套用规则模板。
+// 如果是模板文字（与规则 Description/Message 雷同），返回用实际代码上下文生成的描述。
+func enrichMessageIfNeeded(aiMsg string, rule models.CheckRule, filePath string, line int, lines []string) string {
+	msg := strings.TrimSpace(aiMsg)
+	if msg == "" {
+		return buildSpecificMessage(rule, filePath, line, lines)
+	}
+
+	normMsg := normalizeMessage(msg)
+	normDesc := normalizeMessage(rule.Description)
+	normRuleMsg := normalizeMessage(rule.Message)
+
+	// 如果 message 与规则模板完全相同或高度包含，则替换
+	if normMsg == normDesc || normMsg == normRuleMsg ||
+		(len(normDesc) > 10 && strings.Contains(normMsg, normDesc)) ||
+		(len(normRuleMsg) > 10 && strings.Contains(normMsg, normRuleMsg)) {
+		return buildSpecificMessage(rule, filePath, line, lines)
+	}
+
+	// message 中没有提到具体文件/行号/代码片段，很可能是套用模板
+	if !strings.Contains(msg, "行") && !strings.Contains(msg, "line") && len(msg) < 40 {
+		return buildSpecificMessage(rule, filePath, line, lines)
+	}
+
+	return msg
+}
+
+// buildSpecificMessage 构建包含文件名、行号和代码片段的上下文相关描述。
+func buildSpecificMessage(rule models.CheckRule, filePath string, targetLine int, lines []string) string {
+	fileName := filepath.Base(filePath)
+	line := targetLine
+	if line < 1 {
+		line = 1
+	}
+
+	var codeCtx string
+	if line >= 1 && line <= len(lines) {
+		codeCtx = strings.TrimSpace(lines[line-1])
+		if len(codeCtx) > 100 {
+			codeCtx = codeCtx[:100] + "..."
+		}
+	}
+
+	if codeCtx != "" {
+		return fmt.Sprintf("%s 第%d行 `%s` — 违反「%s」规则", fileName, line, codeCtx, rule.Name)
+	}
+	return fmt.Sprintf("%s 第%d行违反了「%s」规则", fileName, line, rule.Name)
+}
+
+// enrichSuggestionIfNeeded 检测 AI 的 suggestion 是否套用规则模板。
+func enrichSuggestionIfNeeded(aiSug string, rule models.CheckRule, filePath string, line int) string {
+	sug := strings.TrimSpace(aiSug)
+	ruleSug := strings.TrimSpace(rule.Suggestion)
+
+	// 如果 suggestion 为空或与规则模板完全相同，生成具体建议
+	if sug == "" || normalizeMessage(sug) == normalizeMessage(ruleSug) {
+		fileName := filepath.Base(filePath)
+		if line > 0 {
+			return fmt.Sprintf("请修改 %s 第%d行的代码，使其符合「%s」规范", fileName, line, rule.Name)
+		}
+		return fmt.Sprintf("请按「%s」规范修改相关代码", rule.Name)
+	}
+
+	return sug
+}
 
 // POST /api/scan/ai — 别名
 func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) { r.handleScan(w, req) }

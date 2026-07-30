@@ -23,6 +23,8 @@ func writeReviewPrinciples(buf *strings.Builder) {
 	buf.WriteString("- **宁可漏报，绝不误报**。误报浪费开发者时间，损害工具信任。\n")
 	buf.WriteString("- 每条违规必须引用「具体行号 + 实际代码片段 + 精确违规原因」。\n")
 	buf.WriteString("- **禁止套用规则描述作为 message**。必须描述「在这一行具体看到了什么、为什么不符规则」。\n")
+	buf.WriteString("- **每条违规的 message 必须包含「文件名+行号+具体违规代码片段」**，禁止仅描述规则本身。\n")
+	buf.WriteString("- **同一规则的不同违规行，message 必须各不相同**（第15行和第30行的违规，描述必须不一样）。\n")
 	buf.WriteString("- **如果代码完全合规，返回空 violations 数组**。不要为了输出而虚构违规。\n\n")
 
 	// ── 第 2 层：置信度标尺 ──
@@ -82,13 +84,16 @@ func writeReviewPrinciples(buf *strings.Builder) {
 	buf.WriteString("2. 我是否对安全名单中的标识符报了命名违规？\n")
 	buf.WriteString("3. 我是否对 import/export/框架 API 调用报了违规？\n")
 	buf.WriteString("4. message 是否有具体行号和违规字符，而非模板文本？\n")
-	buf.WriteString("5. suggestion 是否针对本条违规给出了具体改法？\n")
+	buf.WriteString("5. suggestion 是否针对本条违规给出了具体改法（而非复用规则模板）？\n")
+	buf.WriteString("6. 同一规则下不同行的违规，它们的 message 是否各不相同（不能条条一样）？\n")
 }
 
 // writeRulesSection 输出规则列表（公共逻辑）
 func writeRulesSection(buf *strings.Builder, rules []models.CheckRule) {
 	buf.WriteString("## 审查规则\n\n")
-	buf.WriteString("重要：下列【违规特征】【正确做法】仅供参考，严禁直接复制为 message/suggestion。\n\n")
+	buf.WriteString("重要：下列规则的 Description/Suggestion 是「规则定义」而非「违规报告」。\n")
+	buf.WriteString("**严禁将 Description 直接复制为 violations[].message，严禁将 Suggestion 直接复制为 violations[].suggestion**。\n")
+	buf.WriteString("必须根据当前文件、当前行的实际代码，写出具体的、独一无二的 message 和 suggestion。\n\n")
 	for _, rule := range rules {
 		buf.WriteString(fmt.Sprintf("### [%s] %s（%s）\n", rule.ID, rule.Name, rule.Severity))
 		if rule.Description != "" {

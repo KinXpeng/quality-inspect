@@ -72,6 +72,27 @@ const (
 	FrameworkSvelte      Framework = "svelte"
 	FrameworkMiniprogram Framework = "miniprogram"
 	FrameworkUnknown     Framework = "unknown"
+
+	// Backend languages (基础语言识别，不绑死到具体框架时使用)
+	FrameworkGo      Framework = "go"
+	FrameworkPython  Framework = "python"
+	FrameworkJava    Framework = "java"
+	FrameworkKotlin  Framework = "kotlin"
+	FrameworkRust    Framework = "rust"
+	FrameworkRuby    Framework = "ruby"
+	FrameworkPhp     Framework = "php"
+	FrameworkDotNet  Framework = "dotnet"
+
+	// Backend frameworks（具体框架优先级高于语言）
+	FrameworkDjango     Framework = "django"
+	FrameworkFlask      Framework = "flask"
+	FrameworkFastapi    Framework = "fastapi"
+	FrameworkSpringBoot Framework = "spring-boot"
+	FrameworkRails      Framework = "rails"
+	FrameworkLaravel    Framework = "laravel"
+	FrameworkExpress    Framework = "express"
+	FrameworkNestjs     Framework = "nestjs"
+	FrameworkGin        Framework = "gin"
 )
 
 // ProjectType 项目类型（前端/后端/全栈）

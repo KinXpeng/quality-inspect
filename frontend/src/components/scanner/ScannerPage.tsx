@@ -61,6 +61,25 @@ const FRAMEWORK_LABELS: Record<string, string> = {
   angular: 'Angular',
   svelte: 'Svelte',
   miniprogram: '小程序',
+  // Backend languages
+  go: 'Go',
+  python: 'Python',
+  java: 'Java',
+  kotlin: 'Kotlin',
+  rust: 'Rust',
+  ruby: 'Ruby',
+  php: 'PHP',
+  dotnet: '.NET',
+  // Backend frameworks
+  django: 'Django',
+  flask: 'Flask',
+  fastapi: 'FastAPI',
+  'spring-boot': 'Spring Boot',
+  rails: 'Rails',
+  laravel: 'Laravel',
+  express: 'Express',
+  nestjs: 'NestJS',
+  gin: 'Gin',
   unknown: '未知',
 }
 
