@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"regexp"
 	"strings"
 
 	"quality-inspect/internal/ai"
@@ -177,23 +176,8 @@ func (r *Router) handleOptimizeMdRules(w http.ResponseWriter, req *http.Request)
 			severity = models.SeverityInfo
 		}
 
+		// pattern 直接存储 AI 生成的值，不做正则验证（只做 AI 语义匹配）
 		pattern := strings.TrimSpace(v.Pattern)
-		if pattern == "" {
-			pattern = inferPattern(v.Message + v.Code)
-		}
-		if pattern != "" {
-			if _, err := regexpCompileCheck(pattern); err != nil {
-				log.Printf("[Router] AI 生成的 pattern 无效 (%s): %v, 丢弃该 pattern", ruleID, err)
-				pattern = ""
-			}
-		}
-		if pattern == "" {
-			if isSemanticRule(v.RuleName, v.Message, v.Suggestion) {
-				log.Printf("[Router] Rule %s (%s) is semantic/naming — leaving pattern empty for AI-only analysis", ruleID, v.RuleName)
-			} else {
-				pattern = fallbackKeywordPattern(v.RuleName, v.Message)
-			}
-		}
 
 		ruleName := v.RuleName
 		if ruleName == "" && v.Message != "" {
@@ -381,61 +365,6 @@ func (r *Router) handleUpdateRule(w http.ResponseWriter, req *http.Request) {
 
 // ---- AI Rule Optimization Helpers ----
 
-func inferPattern(text string) string {
-	text = strings.ToLower(strings.TrimSpace(text))
-	if text == "" { return "" }
-	patterns := map[string]string{
-		"console.log": `console\.(log|warn|error|debug|info|dir|table|trace)\s*\(`,
-		"console":     `console\.(log|warn|error|debug|info|dir|table|trace)\s*\(`,
-		"var ":        `\bvar\s+\w+\s*=`,
-		"let ":        `\blet\s+\w+\s*=`,
-		"const ":      `\bconst\s+\w+\s*=`,
-		"todo":        `(?i)\bTODO\b`,
-		"debugger":    `\bdebugger\b`,
-		"eval":        `\beval\s*\(`,
-		"innerhtml":   `\.innerHTML\s*=`,
-		"alert":       `\balert\s*\(`,
-		"password":    `(?i)(password|api[_-]?key|secret|token|auth)\w*\s*[:=]\s*['"][^'"]+['"]`,
-		"v-html":      `v-html\s*=`,
-		"!important":  `!important`,
-		"deprecated":  `(?i)@deprecated|deprecated`,
-		"http://":     `http://(?!localhost|127\.0\.0\.1)`,
-	}
-	for keyword, re := range patterns {
-		if strings.Contains(text, keyword) { return re }
-	}
-	return ""
-}
-
-func regexpCompileCheck(pattern string) (*regexp.Regexp, error) { return regexp.Compile(pattern) }
-
-func fallbackKeywordPattern(ruleName, message string) string {
-	combined := ruleName + " " + message
-	combined = strings.TrimSpace(combined)
-	if combined == "" { return "" }
-	codeLike := regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+|\b[A-Za-z_][A-Za-z0-9_]*\s*\(`)
-	if m := codeLike.FindString(combined); m != "" {
-		return `\b` + regexp.QuoteMeta(strings.TrimSpace(m))
-	}
-	tokens := regexp.MustCompile(`[A-Za-z][A-Za-z0-9_-]{2,}`)
-	if m := tokens.FindString(combined); m != "" {
-		return `\b` + regexp.QuoteMeta(m)
-	}
-	return ""
-}
-
-func isSemanticRule(ruleName, message, suggestion string) bool {
-	combined := strings.ToLower(ruleName + " " + message + " " + suggestion)
-	semanticKeywords := []string{
-		"命名", "命名规范", "变量名", "函数名", "类名", "组件名", "参数名",
-		"拼音", "pinyin", "中英混合", "中英混排", "chinese english", "mixed language",
-		"kebab", "kebab-case", "连字符", "camel", "驼峰", "camelcase", "pascal", "pascalcase",
-		"snake", "snake_case", "下划线", "文件夹", "folder", "directory", "文件命名",
-		"语义", "semantic", "可读", "readability", "命名风格", "naming style", "naming convention",
-		"禁止数字", "数字开头", "number prefix",
-	}
-	for _, kw := range semanticKeywords {
-		if strings.Contains(combined, kw) { return true }
-	}
-	return false
-}
+// Note: 正则相关的辅助函数（inferPattern, regexpCompileCheck, fallbackKeywordPattern, isSemanticRule）
+// 已全部移除。AI 优化的规则 pattern 直接存储为语义提示，不做正则验证。
+// Pattern 仅作 AI 分析时的参考关键词，不影响扫描逻辑。

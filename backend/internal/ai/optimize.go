@@ -434,6 +434,11 @@ func generateRulesHeuristically(mdContent string, docName string) []AIViolation 
 			}
 		}
 
+		// 从标题中提取关键词作为 pattern 提示
+		kw := extractFirstKeyword(title)
+		if kw == "" {
+			kw = extractFirstKeyword(msg)
+		}
 		rules = append(rules, AIViolation{
 			RuleID:     fmt.Sprintf("CUSTOM-%03d", len(rules)+1),
 			RuleName:   title,
@@ -442,7 +447,7 @@ func generateRulesHeuristically(mdContent string, docName string) []AIViolation 
 			Message:    msg,
 			Suggestion: "请参照文档本章节的要求编写代码",
 			Confidence: 0.6,
-			Pattern:    fallbackKeywordPattern(title, msg),
+			Pattern:    kw,
 		})
 		if len(rules) >= 15 {
 			break
@@ -488,6 +493,20 @@ func generateRulesHeuristically(mdContent string, docName string) []AIViolation 
 		rules[i].RuleID = fmt.Sprintf("CUSTOM-%03d", i+1)
 	}
 	return rules
+}
+
+// extractFirstKeyword extracts the most meaningful keyword from a text as a pattern hint.
+func extractFirstKeyword(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	// Extract first code-like identifier (camelCase, snake_case, kebab-case)
+	re := regexp.MustCompile(`[A-Za-z][A-Za-z0-9_.-]{1,}`)
+	if m := re.FindString(text); m != "" {
+		return m
+	}
+	return ""
 }
 
 // extractDocKeywords pulls likely code-quality keywords from free-form Markdown.

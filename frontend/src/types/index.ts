@@ -17,8 +17,12 @@ export interface AIConfig {
   /** endpoint 是否是完整 API 路径（含 /v1/chat/completions 或 /v1/messages 等），
    *  勾上后系统不再追加任何路径 */
   useFullPath?: boolean
-  /** AI 深度审查最多处理的文件数，默认 40，必须 >= 1 */
+  /** AI 深度审查最多处理的文件数，默认 100，必须 >= 1 */
   maxDeepFiles?: number
+  /** 是否启用 AI 单文件超时，默认关闭 */
+  timeoutEnabled?: boolean
+  /** AI 单文件超时秒数，开启后默认 60，范围 10-600 */
+  timeoutSeconds?: number
 }
 
 // ---- 检查规则 ----

@@ -44,15 +44,25 @@ export class CancelError extends Error {
 /**
  * 统一的通用请求函数，封装 fetch 调用。
  * 自动拼接 BASE_URL、设置 JSON Content-Type、处理异常和业务错误。
- * 支持通过 signal 参数取消请求。
+ * 支持通过 signal 参数取消请求，也支持通过 timeoutMs 设置超时。
  */
-export async function request<T>(path: string, options?: RequestInit & { signal?: AbortSignal }): Promise<T> {
+export async function request<T>(path: string, options?: RequestInit & { signal?: AbortSignal; timeoutMs?: number }): Promise<T> {
+  const { timeoutMs, ...fetchOptions } = options || {}
+
+  // 如果有 timeoutMs，通过 AbortSignal.timeout 实现超时
+  let signal = fetchOptions.signal
+  if (timeoutMs && timeoutMs > 0) {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
+    signal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+  }
+
   const res = await fetch(`${BASE_URL()}${path}`, {
     headers: { 'Content-Type': 'application/json' },
-    ...options,
+    ...fetchOptions,
+    signal,
   }).catch(err => {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new CancelError('已取消')
+      throw new CancelError(timeoutMs && timeoutMs > 0 ? '请求超时' : '已取消')
     }
     throw err
   })

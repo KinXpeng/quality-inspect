@@ -60,7 +60,9 @@ export default function SettingsPage() {
     apiKey: '',
     model: '',
     useFullPath: false,
-    maxDeepFiles: 40,
+    maxDeepFiles: 100,
+    timeoutEnabled: false,
+    timeoutSeconds: 60,
   })
   const [loading, setLoading] = useState(false)
   const [testResult, setTestResult] = useState<'idle' | 'testing' | 'success' | 'error'>('idle')
@@ -113,7 +115,10 @@ export default function SettingsPage() {
             model: savedCfg.model || (presets ? presets.model : ''),
             apiKey: savedCfg.apiKey || '',
             useFullPath: savedCfg.useFullPath || false,
-            maxDeepFiles: savedCfg.maxDeepFiles || 40,
+            // 默认值从 40 改为 100；如果保存的值 < 100（旧默认值），自动升级为 100
+            maxDeepFiles: (savedCfg.maxDeepFiles && savedCfg.maxDeepFiles >= 100) ? savedCfg.maxDeepFiles : 100,
+            timeoutEnabled: savedCfg.timeoutEnabled || false,
+            timeoutSeconds: savedCfg.timeoutSeconds || 60,
           }))
         } else {
           // 没有任何已配置的供应商，使用默认值
@@ -163,7 +168,10 @@ export default function SettingsPage() {
           model: saved.model,
           apiKey: saved.apiKey, // 脱敏 key，但能区分是否配过
           useFullPath: saved.useFullPath || false,
-          maxDeepFiles: saved.maxDeepFiles || 40,
+          // 默认值从 40 改为 100；如果保存的值 < 100（旧默认值），自动升级为 100
+          maxDeepFiles: (saved.maxDeepFiles && saved.maxDeepFiles >= 100) ? saved.maxDeepFiles : 100,
+          timeoutEnabled: saved.timeoutEnabled || false,
+          timeoutSeconds: saved.timeoutSeconds || 60,
         })
       } else {
         // 该供应商从未配置过 → 使用预设默认值，清空 key
@@ -174,7 +182,9 @@ export default function SettingsPage() {
           model: id !== 'custom' && presets ? presets.model : '',
           apiKey: '',
           useFullPath: false,
-          maxDeepFiles: 40,
+          maxDeepFiles: 100,
+          timeoutEnabled: false,
+          timeoutSeconds: 60,
         })
       }
     } catch {
@@ -186,7 +196,9 @@ export default function SettingsPage() {
         model: id !== 'custom' && presets ? presets.model : '',
         apiKey: '',
         useFullPath: false,
-        maxDeepFiles: 40,
+        maxDeepFiles: 100,
+        timeoutEnabled: false,
+        timeoutSeconds: 60,
       })
     }
     setSaved(false)
@@ -209,7 +221,9 @@ export default function SettingsPage() {
       model: '',
       apiKey: '',
       useFullPath: false,
-      maxDeepFiles: 40,
+      maxDeepFiles: 100,
+      timeoutEnabled: false,
+      timeoutSeconds: 60,
     })
     setAllProviderIds([...allProviderIds, name])
     setNewProviderName('')
@@ -530,7 +544,7 @@ export default function SettingsPage() {
             type="number"
             min={1}
             max={500}
-            value={config.maxDeepFiles ?? 40}
+            value={config.maxDeepFiles ?? 100}
             onChange={e => {
               const v = parseInt(e.target.value, 10)
               if (!isNaN(v) && v >= 1) {
@@ -539,6 +553,64 @@ export default function SettingsPage() {
             }}
             className="input w-20 text-center text-sm font-mono"
           />
+        </div>
+
+        {/* 扫描超时配置 */}
+        <div className="py-2 border-t border-surface-100 dark:border-surface-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-sm font-medium text-surface-700 dark:text-surface-300">扫描超时</div>
+              <div className="text-xs text-surface-400 dark:text-surface-500">
+                控制 AI 分析单个文件的最大等待时间，默认不限制
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!!config.timeoutEnabled}
+              onClick={() => setConfig(p => ({ ...p, timeoutEnabled: !p.timeoutEnabled }))}
+              className={clsx(
+                'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',
+                config.timeoutEnabled
+                  ? 'bg-brand-600 dark:bg-brand-500'
+                  : 'bg-surface-300 dark:bg-surface-600'
+              )}
+            >
+              <span
+                className={clsx(
+                  'inline-block h-4 w-4 rounded-full bg-white transition-transform shadow-sm',
+                  config.timeoutEnabled ? 'translate-x-6' : 'translate-x-1'
+                )}
+              />
+            </button>
+          </div>
+          {config.timeoutEnabled && (
+            <div className="flex items-center gap-3">
+              <label className="text-xs font-medium text-surface-500 dark:text-surface-400 flex-shrink-0">
+                超时时间
+              </label>
+              <input
+                type="number"
+                min={10}
+                max={600}
+                step={5}
+                value={config.timeoutSeconds ?? 60}
+                onChange={e => {
+                  const v = parseInt(e.target.value, 10)
+                  if (!isNaN(v) && v >= 10) {
+                    setConfig(p => ({ ...p, timeoutSeconds: Math.min(v, 600) }))
+                  }
+                }}
+                className="input w-20 text-center text-sm font-mono"
+              />
+              <span className="text-xs text-surface-400 dark:text-surface-500">秒（10-600）</span>
+            </div>
+          )}
+          {!config.timeoutEnabled && (
+            <p className="text-[11px] text-surface-400 dark:text-surface-500">
+              不限制单文件 AI 分析时间，适合文件较多的项目
+            </p>
+          )}
         </div>
 
         {/* 操作按钮 */}
@@ -707,7 +779,7 @@ export default function SettingsPage() {
                   setResetMsg('数据库已重置为初始状态')
                   setShowResetConfirm(false)
                   // 刷新设置页数据
-                  setConfig({ provider: 'deepseek', endpoint: '', apiKey: '', model: '', useFullPath: false, maxDeepFiles: 40 })
+                  setConfig({ provider: 'deepseek', endpoint: '', apiKey: '', model: '', useFullPath: false, maxDeepFiles: 100, timeoutEnabled: false, timeoutSeconds: 60 })
                   setAllProviderIds([])
                   setSaved(false)
                   setTestResult('idle')

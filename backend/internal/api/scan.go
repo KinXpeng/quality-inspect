@@ -8,14 +8,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"quality-inspect/internal/ai"
-	"quality-inspect/internal/checker"
 	"quality-inspect/internal/models"
 	"quality-inspect/internal/quality"
 	"quality-inspect/internal/scanner"
@@ -23,7 +21,6 @@ import (
 
 // POST /api/scan
 func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
-	// Imported at top of file — uses debug.Stack for panic recovery
 	defer func() {
 		if rec := recover(); rec != nil {
 			log.Printf("[PANIC] handleScan: %v", rec)
@@ -36,86 +33,43 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	var scanReq models.ScanRequest
-	if err := readJSON(req, &scanReq); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
-		return
-	}
-	if scanReq.ProjectPath == "" {
-		writeError(w, http.StatusBadRequest, "projectPath is required")
-		return
-	}
-
-	// Load AI providers
-	allCfgs, err := r.store.GetAllProviderConfigs()
+	// 1. 验证请求参数
+	scanReq, unmaskedCfgs, absPath, err := r.validateScanRequest(req)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to load AI configs: "+err.Error())
+		writeError(w, err.status, err.message)
 		return
-	}
-	providerNames := make([]string, 0, len(allCfgs))
-	for name, c := range allCfgs {
-		if c != nil && c.Endpoint != "" { providerNames = append(providerNames, name) }
-	}
-	sort.Slice(providerNames, func(i, j int) bool {
-		return providerNames[i] < providerNames[j]
-	})
-	unmaskedCfgs := make([]*models.AIConfig, 0, len(providerNames))
-	for _, name := range providerNames {
-		full, err := r.store.GetProviderConfig(name)
-		if err == nil && full != nil && full.APIKey != "" { unmaskedCfgs = append(unmaskedCfgs, full) }
-	}
-	if len(unmaskedCfgs) == 0 {
-		aiCfg, err := r.store.GetAIConfig()
-		if err != nil || aiCfg == nil || aiCfg.APIKey == "" {
-			writeError(w, http.StatusBadRequest, "AI 配置未完成，请先在设置页面配置 AI 模型")
-			return
-		}
-		unmaskedCfgs = append(unmaskedCfgs, aiCfg)
 	}
 
 	aiCfg := unmaskedCfgs[0]
-	if msg := detectAnthropicEndpoint(aiCfg.Endpoint); msg != "" {
-		writeError(w, http.StatusBadRequest, msg); return
-	}
-
-	absPath, err := filepath.Abs(scanReq.ProjectPath)
-	if err != nil { writeError(w, http.StatusBadRequest, "Invalid project path: "+err.Error()); return }
-	info, err := os.Stat(absPath)
-	if err != nil || !info.IsDir() { writeError(w, http.StatusBadRequest, fmt.Sprintf("项目路径不存在或不是目录: %s", absPath)); return }
-
 	startTime := time.Now()
 
-	// Load rules
-	var applicableRules []models.CheckRule
-	builtinRules, err := r.store.GetBuiltinRules()
-	if err != nil { writeError(w, http.StatusInternalServerError, "Failed to load rules: "+err.Error()); return }
-	customRules, _ := r.store.GetCustomRules()
-
-	ruleIDSet := make(map[string]bool)
-	for _, id := range scanReq.RuleIDs { ruleIDSet[id] = true }
-	hasFilter := len(ruleIDSet) > 0
-
-	for _, rule := range builtinRules {
-		if !hasFilter || ruleIDSet[rule.ID] { applicableRules = append(applicableRules, rule) }
+	// 2. 加载规则
+	applicableRules, ruleMap, loadErr := r.loadScanRules(scanReq)
+	if loadErr != nil {
+		writeError(w, http.StatusInternalServerError, loadErr.Error())
+		return
 	}
-	for _, rule := range customRules {
-		if !hasFilter || ruleIDSet[rule.ID] { applicableRules = append(applicableRules, rule) }
+	if len(applicableRules) == 0 {
+		writeError(w, http.StatusBadRequest, "未选择任何规则")
+		return
 	}
-	if len(applicableRules) == 0 { writeError(w, http.StatusBadRequest, "未选择任何规则"); return }
 
-	ruleMap := make(map[string]models.CheckRule, len(applicableRules))
-	for _, rule := range applicableRules { ruleMap[rule.ID] = rule }
+	// 3. 扫描文件
+	fileList, scanErr := scanner.ScanFiles(absPath, scanReq.FileFilter)
+	if scanErr != nil {
+		writeError(w, http.StatusInternalServerError, "扫描文件失败: "+scanErr.Error())
+		return
+	}
 
-	fileList, err := scanner.ScanFiles(absPath, scanReq.FileFilter)
-	if err != nil { writeError(w, http.StatusInternalServerError, "Failed to scan files: "+err.Error()); return }
+	if len(fileList.Files) == 0 {
+		r.progressBus.Publish(models.ProgressEvent{Type: "done", Phase: "ai", Message: "没有可扫描的文件"})
+		// 返回空结果
+		result := r.collectAndPersist(nil, nil, fileList, applicableRules, absPath, "success", 0, 0, startTime)
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 
-	// Build providers
-	type providerEntry struct { name string; svc *ai.Service }
-	providers := make([]providerEntry, 0, len(unmaskedCfgs))
-	for _, c := range unmaskedCfgs { cp := *c; providers = append(providers, providerEntry{c.Provider, ai.NewService(cp)}) }
-	if len(providers) == 0 { writeError(w, http.StatusInternalServerError, "未找到可用的 AI provider 配置"); return }
-
-	// Build file reports
+	// 4. 构建 file report 基础结构
 	fileReports := make([]models.FileReport, 0, len(fileList.Files))
 	for _, f := range fileList.Files {
 		fileReports = append(fileReports, models.FileReport{
@@ -123,206 +77,565 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 			BySeverity: make(map[models.Severity]int),
 		})
 	}
-	allIssues := make([]models.ScanIssue, 0)
-	issueOffset := 0
-	aiStatus := "success"
-	aiFilesDone, aiFilesFailed := 0, 0
 
-	if len(fileList.Files) == 0 {
-		r.progressBus.Publish(checker.ProgressEvent{Type: "done", Phase: "ai", Message: "没有可扫描的文件"})
-	} else {
-		maxDeepFiles := aiCfg.MaxDeepFiles
-		if maxDeepFiles <= 0 { maxDeepFiles = 40 }
-		if len(fileList.Files) < maxDeepFiles { maxDeepFiles = len(fileList.Files) }
-		const minConfidence = 0.5
-
-		var triageFiles []ai.TriageFileResult
-		triageOK := false
-
-		if len(fileList.Files) <= maxDeepFiles {
-			triageFiles = make([]ai.TriageFileResult, 0, len(fileList.Files))
-			for i, f := range fileList.Files {
-				triageFiles = append(triageFiles, ai.TriageFileResult{Path: f, Priority: i + 1, Reason: "文件数较少，直接全部分析"})
-			}
-			triageOK = true
-		} else {
-			r.progressBus.Publish(checker.ProgressEvent{Type: "ai-start", Phase: "triage", Current: 0, Total: 1, Message: fmt.Sprintf("AI 智能分诊：%d 条规则 × %d 个文件", len(applicableRules), len(fileList.Files))})
-			for _, p := range providers {
-				if p.svc.CircuitOpen() { continue }
-				files, err := p.svc.TriageWithRules(context.Background(), fileList.Files, applicableRules, maxDeepFiles)
-				if err == nil { triageFiles = files; triageOK = true; break }
-			}
-		}
-
-		if !triageOK {
-			priorityExts := map[string]int{".tsx": 1, ".jsx": 2, ".vue": 3, ".ts": 4, ".js": 5, ".css": 6, ".scss": 7, ".html": 8}
-			type fileRank struct{ path string; priority int }
-			ranked := make([]fileRank, 0, len(fileList.Files))
-			for _, f := range fileList.Files {
-				p := priorityExts[strings.ToLower(filepath.Ext(f))]; if p == 0 { p = 100 }
-				ranked = append(ranked, fileRank{f, p})
-			}
-			sort.Slice(ranked, func(i, j int) bool { return ranked[i].priority < ranked[j].priority })
-			for i := 0; i < maxDeepFiles && i < len(ranked); i++ {
-				triageFiles = append(triageFiles, ai.TriageFileResult{Path: ranked[i].path, Priority: i + 1, Reason: "fallback：源码文件优先级"})
-			}
-		}
-
-		triagePathSet := make(map[string]bool, len(triageFiles))
-		for _, tf := range triageFiles { triagePathSet[tf.Path] = true }
-		filesToReview := make([]models.FileReport, 0, len(triageFiles))
-		for _, fr := range fileReports { if triagePathSet[fr.Path] { filesToReview = append(filesToReview, fr) } }
-
-		// Deep analysis
-		type reviewResult struct { path string; violations []ai.AIViolation; err error; lines []string }
-		results := make(chan reviewResult, len(filesToReview))
-		maxWorkers := 6; if len(filesToReview) < maxWorkers { maxWorkers = len(filesToReview) }; if maxWorkers < 1 { maxWorkers = 1 }
-		sem := make(chan struct{}, maxWorkers)
-		atomicDone, atomicStarted, aiFailedCount := int32(0), int32(0), int32(0)
-		const maxConsecutiveAIFailures = 3
-
-		r.progressBus.Publish(checker.ProgressEvent{Type: "ai-start", Phase: "ai", Current: 0, Total: len(filesToReview), Message: fmt.Sprintf("AI 深度分析 %d 个文件（%d 并发）", len(filesToReview), maxWorkers)})
-
-		for _, fr := range filesToReview {
-			if atomic.LoadInt32(&aiFailedCount) >= maxConsecutiveAIFailures {
-				go func(path string) { <-sem; atomic.AddInt32(&atomicDone, 1); results <- reviewResult{path: path, err: fmt.Errorf("skipped: circuit breaker")} }(fr.Path)
-				continue
-			}
-			sem <- struct{}{}
-			go func(fr models.FileReport) {
-				defer func() { <-sem }()
-				defer func() { if rec := recover(); rec != nil { atomic.AddInt32(&atomicDone, 1); results <- reviewResult{path: fr.Path, err: fmt.Errorf("panic: %v", rec)} } }()
-				fullPath := filepath.Join(absPath, fr.Path)
-				codeBytes, err := os.ReadFile(fullPath)
-				if err != nil { atomic.AddInt32(&atomicDone, 1); results <- reviewResult{path: fr.Path, err: err}; return }
-				code := string(codeBytes)
-				lines := strings.Split(code, "\n")
-				if len(strings.TrimSpace(code)) < 50 { atomic.AddInt32(&atomicDone, 1); results <- reviewResult{path: fr.Path, lines: lines}; return }
-				sections := []ai.CodeSection{{StartLine: 1, EndLine: len(lines), Code: code}}
-				started := atomic.AddInt32(&atomicStarted, 1)
-				start := time.Now()
-				lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
-				var violations []ai.AIViolation
-				var lastErr error
-				for pi, p := range providers {
-					if p.svc.CircuitOpen() { continue }
-					// Throttle
-					time.Sleep(50 * time.Millisecond)
-					_ = pi
-					vs, err := p.svc.AnalyzeSections(context.Background(), "", fr.Path, lang, sections, applicableRules)
-					if err == nil { violations = vs; lastErr = nil; break }
-					lastErr = err
-				}
-				completed := atomic.AddInt32(&atomicDone, 1)
-				if lastErr != nil {
-					atomic.AddInt32(&aiFailedCount, 1)
-				} else {
-					atomic.StoreInt32(&aiFailedCount, 0)
-				}
-				_ = started; _ = start
-				results <- reviewResult{path: fr.Path, violations: violations, err: lastErr, lines: lines}
-				_ = completed
-			}(fr)
-		}
-
-		aiFileErrors := make(map[string]string)
-		for i := 0; i < len(filesToReview); i++ {
-			rr := <-results
-			if rr.err != nil {
-				aiFilesFailed++; aiFileErrors[rr.path] = rr.err.Error(); continue
-			}
-			aiFilesDone++
-			for _, v := range rr.violations {
-				issueOffset++
-				if v.Confidence < minConfidence { continue }
-				rule := ruleMap[v.RuleID]; if rule.ID == "" { continue }
-				line, snippet, verified := resolveAIViolationLine(rr.lines, v)
-				if line < 1 || line > len(rr.lines) { continue }
-				actualLine := strings.TrimSpace(rr.lines[line-1])
-				if rule.Pattern != "" {
-					if re, err := regexp.Compile(rule.Pattern); err == nil && !re.MatchString(actualLine) { continue }
-				} else if pattern := ai.InferPatternFallback(rule.Message + rule.BadExample); pattern != "" {
-					if re, err := regexp.Compile(pattern); err == nil && !re.MatchString(actualLine) { continue }
-				}
-				if !verified && strings.TrimSpace(v.Code) != "" { continue }
-				severity := normalizeAISeverity(v.Severity, rule)
-				ruleName := v.RuleName; if ruleName == "" { ruleName = rule.Name }
-				category := rule.Category; if category == "" { category = models.CategoryQuality }
-				allIssues = append(allIssues, models.ScanIssue{
-					ID: fmt.Sprintf("AI-%d", issueOffset), RuleID: v.RuleID, RuleName: ruleName,
-					Category: category, Severity: severity, File: rr.path, Line: line,
-					Message: v.Message, Suggestion: v.Suggestion, Snippet: snippet,
-				})
-			}
-		}
-
-		fileReportMap := make(map[string]*models.FileReport, len(fileReports))
-		for i := range fileReports { fileReportMap[fileReports[i].Path] = &fileReports[i] }
-		for _, issue := range allIssues {
-			fr := fileReportMap[issue.File]
-			if fr == nil { continue }
-			fr.IssuesFound++; if fr.BySeverity == nil { fr.BySeverity = make(map[models.Severity]int) }
-			fr.BySeverity[issue.Severity]++
-		}
-		for path, errMsg := range aiFileErrors { if fr := fileReportMap[path]; fr != nil { fr.Error = errMsg } }
-
-		aiStatus = "success"
-		if aiFilesFailed > 0 && aiFilesDone > 0 { aiStatus = "partial" } else if aiFilesDone == 0 { aiStatus = "unavailable" }
+	// 5. 构建 AI providers
+	providers := make([]struct {
+		name string
+		svc  *ai.Service
+	}, 0, len(unmaskedCfgs))
+	for _, c := range unmaskedCfgs {
+		cp := *c
+		providers = append(providers, struct {
+			name string
+			svc  *ai.Service
+		}{c.Provider, ai.NewService(cp)})
+	}
+	if len(providers) == 0 {
+		writeError(w, http.StatusInternalServerError, "未找到可用的 AI provider 配置")
+		return
 	}
 
+	// 确定单文件超时：仅当用户在设置中开启时才生效
+	var fileTimeout time.Duration
+	if aiCfg.TimeoutEnabled && aiCfg.TimeoutSeconds > 0 {
+		fileTimeout = time.Duration(aiCfg.TimeoutSeconds) * time.Second
+	}
+
+	// 6. 执行 AI 分析
+	allIssues, aiStatus, aiFilesDone, aiFilesFailed := r.runAIAnalysis(
+		req.Context(), providers, aiCfg, absPath, fileList.Files, fileReports,
+		applicableRules, ruleMap, fileTimeout,
+	)
+
+	// 7. 汇总并持久化
+	result := r.collectAndPersist(allIssues, fileReports, fileList, applicableRules,
+		absPath, aiStatus, aiFilesDone, aiFilesFailed, startTime)
+
+	writeJSON(w, http.StatusOK, result)
+}
+
+// scanRequestError 封装请求校验错误
+type scanRequestError struct {
+	status  int
+	message string
+}
+
+func (e *scanRequestError) Error() string { return e.message }
+
+// validateScanRequest 校验扫描请求并加载 AI 配置
+func (r *Router) validateScanRequest(req *http.Request) (*models.ScanRequest, []*models.AIConfig, string, *scanRequestError) {
+	var scanReq models.ScanRequest
+	if err := readJSON(req, &scanReq); err != nil {
+		return nil, nil, "", &scanRequestError{http.StatusBadRequest, "Invalid request body: " + err.Error()}
+	}
+	if scanReq.ProjectPath == "" {
+		return nil, nil, "", &scanRequestError{http.StatusBadRequest, "projectPath is required"}
+	}
+
+	// 加载 AI providers
+	allCfgs, err := r.store.GetAllProviderConfigs()
+	if err != nil {
+		return nil, nil, "", &scanRequestError{http.StatusInternalServerError, "Failed to load AI configs: " + err.Error()}
+	}
+	providerNames := make([]string, 0, len(allCfgs))
+	for name, c := range allCfgs {
+		if c != nil && c.Endpoint != "" {
+			providerNames = append(providerNames, name)
+		}
+	}
+	sort.Slice(providerNames, func(i, j int) bool {
+		return providerNames[i] < providerNames[j]
+	})
+	unmaskedCfgs := make([]*models.AIConfig, 0, len(providerNames))
+	for _, name := range providerNames {
+		full, err := r.store.GetProviderConfig(name)
+		if err == nil && full != nil && full.APIKey != "" {
+			unmaskedCfgs = append(unmaskedCfgs, full)
+		}
+	}
+	if len(unmaskedCfgs) == 0 {
+		aiCfg, err := r.store.GetAIConfig()
+		if err != nil || aiCfg == nil || aiCfg.APIKey == "" {
+			return nil, nil, "", &scanRequestError{http.StatusBadRequest, "AI 配置未完成，请先在设置页面配置 AI 模型"}
+		}
+		unmaskedCfgs = append(unmaskedCfgs, aiCfg)
+	}
+
+	aiCfg := unmaskedCfgs[0]
+	if msg := detectAnthropicEndpoint(aiCfg.Endpoint); msg != "" {
+		return nil, nil, "", &scanRequestError{http.StatusBadRequest, msg}
+	}
+
+	absPath, err := filepath.Abs(scanReq.ProjectPath)
+	if err != nil {
+		return nil, nil, "", &scanRequestError{http.StatusBadRequest, "Invalid project path: " + err.Error()}
+	}
+	info, err := os.Stat(absPath)
+	if err != nil || !info.IsDir() {
+		return nil, nil, "", &scanRequestError{http.StatusBadRequest, fmt.Sprintf("项目路径不存在或不是目录: %s", absPath)}
+	}
+
+	return &scanReq, unmaskedCfgs, absPath, nil
+}
+
+// loadScanRules 加载适用规则
+func (r *Router) loadScanRules(scanReq *models.ScanRequest) ([]models.CheckRule, map[string]models.CheckRule, error) {
+	builtinRules, err := r.store.GetBuiltinRules()
+	if err != nil {
+		return nil, nil, fmt.Errorf("加载内置规则失败: %w", err)
+	}
+	customRules, _ := r.store.GetCustomRules()
+
+	ruleIDSet := make(map[string]bool)
+	for _, id := range scanReq.RuleIDs {
+		ruleIDSet[id] = true
+	}
+	hasFilter := len(ruleIDSet) > 0
+
+	var applicableRules []models.CheckRule
+	for _, rule := range builtinRules {
+		if !hasFilter || ruleIDSet[rule.ID] {
+			applicableRules = append(applicableRules, rule)
+		}
+	}
+	for _, rule := range customRules {
+		if !hasFilter || ruleIDSet[rule.ID] {
+			applicableRules = append(applicableRules, rule)
+		}
+	}
+
+	ruleMap := make(map[string]models.CheckRule, len(applicableRules))
+	for _, rule := range applicableRules {
+		ruleMap[rule.ID] = rule
+	}
+
+	return applicableRules, ruleMap, nil
+}
+
+// runAIAnalysis 执行 AI 智能分诊 + 深度分析，返回 issues 和 AI 状态
+func (r *Router) runAIAnalysis(
+	ctx context.Context,
+	providers []struct {
+		name string
+		svc  *ai.Service
+	},
+	aiCfg *models.AIConfig,
+	absPath string,
+	files []string,
+	fileReports []models.FileReport,
+	applicableRules []models.CheckRule,
+	ruleMap map[string]models.CheckRule,
+	fileTimeout time.Duration,
+) (allIssues []models.ScanIssue, aiStatus string, aiFilesDone int, aiFilesFailed int) {
+	allIssues = make([]models.ScanIssue, 0)
+	aiStatus = "success"
+
+	if len(files) == 0 {
+		r.progressBus.Publish(models.ProgressEvent{Type: "done", Phase: "ai", Message: "没有可扫描的文件"})
+		return
+	}
+
+	// 获取 AI 深度审查文件上限，默认 100
+	maxDeepFiles := aiCfg.MaxDeepFiles
+	if maxDeepFiles <= 0 {
+		maxDeepFiles = 100
+	}
+	if len(files) < maxDeepFiles {
+		maxDeepFiles = len(files)
+	}
+
+	const minConfidence = 0.5
+
+	// ----- AI 智能分诊 -----
+	var triageFiles []ai.TriageFileResult
+	triageOK := false
+
+	if len(files) <= maxDeepFiles {
+		// 文件数不多，直接全部分析
+		triageFiles = make([]ai.TriageFileResult, 0, len(files))
+		for i, f := range files {
+			triageFiles = append(triageFiles, ai.TriageFileResult{Path: f, Priority: i + 1, Reason: "文件数较少，直接全部分析"})
+		}
+		triageOK = true
+	} else {
+		r.progressBus.Publish(models.ProgressEvent{
+			Type: "ai-start", Phase: "triage", Current: 0, Total: 1,
+			Message: fmt.Sprintf("AI 智能分诊：%d 条规则 × %d 个文件", len(applicableRules), len(files)),
+		})
+		for _, p := range providers {
+			if p.svc.CircuitOpen() {
+				continue
+			}
+			result, err := p.svc.TriageWithRules(ctx, files, applicableRules, maxDeepFiles)
+			if err == nil {
+				triageFiles = result
+				triageOK = true
+				break
+			}
+		}
+	}
+
+	// Fallback：按扩展名优先级排序
+	if !triageOK {
+		priorityExts := map[string]int{".tsx": 1, ".jsx": 2, ".vue": 3, ".ts": 4, ".js": 5, ".css": 6, ".scss": 7, ".html": 8}
+		type fileRank struct {
+			path     string
+			priority int
+		}
+		ranked := make([]fileRank, 0, len(files))
+		for _, f := range files {
+			p := priorityExts[strings.ToLower(filepath.Ext(f))]
+			if p == 0 {
+				p = 100
+			}
+			ranked = append(ranked, fileRank{f, p})
+		}
+		sort.Slice(ranked, func(i, j int) bool { return ranked[i].priority < ranked[j].priority })
+		for i := 0; i < maxDeepFiles && i < len(ranked); i++ {
+			triageFiles = append(triageFiles, ai.TriageFileResult{Path: ranked[i].path, Priority: i + 1, Reason: "fallback：源码文件优先级"})
+		}
+	}
+
+	// 构建待分析文件列表
+	triagePathSet := make(map[string]bool, len(triageFiles))
+	for _, tf := range triageFiles {
+		triagePathSet[tf.Path] = true
+	}
+	filesToReview := make([]models.FileReport, 0, len(triageFiles))
+	for _, fr := range fileReports {
+		if triagePathSet[fr.Path] {
+			filesToReview = append(filesToReview, fr)
+		}
+	}
+
+	// ----- AI 深度分析（并行） -----
+	type reviewResult struct {
+		path       string
+		violations []ai.AIViolation
+		err        error
+		lines      []string
+	}
+	results := make(chan reviewResult, len(filesToReview))
+	maxWorkers := 6
+	if len(filesToReview) < maxWorkers {
+		maxWorkers = len(filesToReview)
+	}
+	if maxWorkers < 1 {
+		maxWorkers = 1
+	}
+	sem := make(chan struct{}, maxWorkers)
+	var atomicDone, atomicStarted, aiFailedCount int32
+	const maxConsecutiveAIFailures = 3
+
+	r.progressBus.Publish(models.ProgressEvent{
+		Type: "ai-start", Phase: "ai", Current: 0, Total: len(filesToReview),
+		Message: fmt.Sprintf("AI 深度分析 %d 个文件（%d 并发）", len(filesToReview), maxWorkers),
+	})
+
+	for _, fr := range filesToReview {
+		if atomic.LoadInt32(&aiFailedCount) >= maxConsecutiveAIFailures {
+			go func(path string) {
+				<-sem
+				atomic.AddInt32(&atomicDone, 1)
+				results <- reviewResult{path: path, err: fmt.Errorf("skipped: circuit breaker")}
+			}(fr.Path)
+			continue
+		}
+		sem <- struct{}{}
+		go func(fr models.FileReport) {
+			defer func() { <-sem }()
+			defer func() {
+				if rec := recover(); rec != nil {
+					atomic.AddInt32(&atomicDone, 1)
+					results <- reviewResult{path: fr.Path, err: fmt.Errorf("panic: %v", rec)}
+				}
+			}()
+
+			fullPath := filepath.Join(absPath, fr.Path)
+			codeBytes, err := os.ReadFile(fullPath)
+			if err != nil {
+				atomic.AddInt32(&atomicDone, 1)
+				results <- reviewResult{path: fr.Path, err: err}
+				return
+			}
+			code := string(codeBytes)
+			lines := strings.Split(code, "\n")
+			if len(strings.TrimSpace(code)) < 50 {
+				atomic.AddInt32(&atomicDone, 1)
+				results <- reviewResult{path: fr.Path, lines: lines}
+				return
+			}
+
+			// 推送进度：当前文件开始 AI 分析
+			doneSoFar := int(atomic.LoadInt32(&atomicDone))
+			r.progressBus.Publish(models.ProgressEvent{
+				Type: "ai-file", Phase: "ai", CurrentFile: fr.Path, AIStatus: "calling",
+				Current: doneSoFar, Total: len(filesToReview),
+				Message: fmt.Sprintf("正在分析: %s", fr.Path),
+			})
+
+			sections := []ai.CodeSection{{StartLine: 1, EndLine: len(lines), Code: code}}
+			_ = atomic.AddInt32(&atomicStarted, 1)
+			lang := strings.TrimPrefix(filepath.Ext(fr.Path), ".")
+
+			var violations []ai.AIViolation
+			var lastErr error
+
+			// 为单文件创建 context（如果配置了超时）
+			fileCtx := ctx
+			var fileCancel context.CancelFunc
+			if fileTimeout > 0 {
+				fileCtx, fileCancel = context.WithTimeout(ctx, fileTimeout)
+				defer fileCancel()
+			}
+
+			for _, p := range providers {
+				if p.svc.CircuitOpen() {
+					continue
+				}
+				time.Sleep(50 * time.Millisecond) // 节流
+				vs, err := p.svc.AnalyzeSections(fileCtx, "", fr.Path, lang, sections, applicableRules)
+				if err == nil {
+					violations = vs
+					lastErr = nil
+					break
+				}
+				lastErr = err
+			}
+
+			completed := int(atomic.AddInt32(&atomicDone, 1))
+			if lastErr != nil {
+				atomic.AddInt32(&aiFailedCount, 1)
+				r.progressBus.Publish(models.ProgressEvent{
+					Type: "ai-file", Phase: "ai", CurrentFile: fr.Path, AIStatus: "failed",
+					Current: completed, Total: len(filesToReview),
+					Message: fmt.Sprintf("分析失败: %s — %v", fr.Path, lastErr),
+				})
+			} else {
+				atomic.StoreInt32(&aiFailedCount, 0)
+				r.progressBus.Publish(models.ProgressEvent{
+					Type: "ai-file", Phase: "ai", CurrentFile: fr.Path, AIStatus: "success",
+					Current: completed, Total: len(filesToReview),
+					Message: fmt.Sprintf("分析完成: %s (%d 个违规)", fr.Path, len(violations)),
+				})
+			}
+
+			results <- reviewResult{path: fr.Path, violations: violations, err: lastErr, lines: lines}
+		}(fr)
+	}
+
+	// 收集结果
+	aiFileErrors := make(map[string]string)
+	issueOffset := 0
+
+	for i := 0; i < len(filesToReview); i++ {
+		rr := <-results
+		if rr.err != nil {
+			aiFilesFailed++
+			aiFileErrors[rr.path] = rr.err.Error()
+			continue
+		}
+		aiFilesDone++
+
+		for _, v := range rr.violations {
+			issueOffset++
+			if v.Confidence < minConfidence {
+				continue
+			}
+			rule := ruleMap[v.RuleID]
+			if rule.ID == "" {
+				continue
+			}
+
+			// AI 结果验证：验证行号和代码片段，不再使用正则二次验证
+			line, snippet, verified := resolveAIViolationLine(rr.lines, v)
+			if line < 1 || line > len(rr.lines) {
+				continue
+			}
+			if !verified && strings.TrimSpace(v.Code) != "" {
+				continue
+			}
+
+			severity := normalizeAISeverity(v.Severity, rule)
+			ruleName := v.RuleName
+			if ruleName == "" {
+				ruleName = rule.Name
+			}
+			category := rule.Category
+			if category == "" {
+				category = models.CategoryQuality
+			}
+
+			allIssues = append(allIssues, models.ScanIssue{
+				ID:         fmt.Sprintf("AI-%d", issueOffset),
+				RuleID:     v.RuleID,
+				RuleName:   ruleName,
+				Category:   category,
+				Severity:   severity,
+				File:       rr.path,
+				Line:       line,
+				Message:    v.Message,
+				Suggestion: v.Suggestion,
+				Snippet:    snippet,
+			})
+		}
+	}
+
+	// 更新 fileReports
+	fileReportMap := make(map[string]*models.FileReport, len(fileReports))
+	for i := range fileReports {
+		fileReportMap[fileReports[i].Path] = &fileReports[i]
+	}
+	for _, issue := range allIssues {
+		fr := fileReportMap[issue.File]
+		if fr == nil {
+			continue
+		}
+		fr.IssuesFound++
+		if fr.BySeverity == nil {
+			fr.BySeverity = make(map[models.Severity]int)
+		}
+		fr.BySeverity[issue.Severity]++
+	}
+	for path, errMsg := range aiFileErrors {
+		if fr := fileReportMap[path]; fr != nil {
+			fr.Error = errMsg
+		}
+	}
+
+	if aiFilesFailed > 0 && aiFilesDone > 0 {
+		aiStatus = "partial"
+	} else if aiFilesDone == 0 {
+		aiStatus = "unavailable"
+	}
+
+	return
+}
+
+// collectAndPersist 汇总扫描结果并持久化
+func (r *Router) collectAndPersist(
+	allIssues []models.ScanIssue,
+	fileReports []models.FileReport,
+	fileList *scanner.FileList,
+	applicableRules []models.CheckRule,
+	absPath string,
+	aiStatus string,
+	aiFilesDone int,
+	aiFilesFailed int,
+	startTime time.Time,
+) *models.ScanResult {
 	// Summary
-	summary := models.IssueSummary{Total: len(allIssues), BySeverity: make(map[models.Severity]int), ByCategory: make(map[string]int)}
-	for _, issue := range allIssues { summary.BySeverity[issue.Severity]++; summary.ByCategory[string(issue.Category)]++ }
+	summary := models.IssueSummary{
+		Total:      len(allIssues),
+		BySeverity: make(map[models.Severity]int),
+		ByCategory: make(map[string]int),
+	}
+	for _, issue := range allIssues {
+		summary.BySeverity[issue.Severity]++
+		summary.ByCategory[string(issue.Category)]++
+	}
+
 	duration := time.Since(startTime).Milliseconds()
 	scanID := generateID()
 
 	result := &models.ScanResult{
-		ID: scanID, ProjectPath: absPath, Timestamp: models.NowTimestamp(), Duration: duration,
-		TotalFiles: fileList.TotalFiles, ScannedFiles: len(fileList.Files), AppliedRules: len(applicableRules),
-		Issues: allIssues, FileReports: fileReports, Summary: summary,
-		AIStatus: aiStatus, AIFiles: aiFilesDone, AIFailed: aiFilesFailed,
+		ID:           scanID,
+		ProjectPath:  absPath,
+		Timestamp:    models.NowTimestamp(),
+		Duration:     duration,
+		TotalFiles:   fileList.TotalFiles,
+		ScannedFiles: len(fileList.Files),
+		AppliedRules: len(applicableRules),
+		Issues:       allIssues,
+		FileReports:  fileReports,
+		Summary:      summary,
+		AIStatus:     aiStatus,
+		AIFiles:      aiFilesDone,
+		AIFailed:     aiFilesFailed,
 	}
 
-	r.mu.Lock(); r.scanStore[scanID] = result; r.mu.Unlock()
+	r.mu.Lock()
+	r.scanStore[scanID] = result
+	r.mu.Unlock()
 	r.saveScanRecord(result)
-	r.progressBus.Publish(checker.ProgressEvent{Type: "complete", Message: "扫描完成", Current: 1, Total: 1})
-	writeJSON(w, http.StatusOK, result)
+
+	r.progressBus.Publish(models.ProgressEvent{
+		Type: "complete", Message: "扫描完成", Current: 1, Total: 1,
+	})
+
+	return result
 }
 
 func (r *Router) saveScanRecord(result *models.ScanResult) {
 	scorer := quality.NewScorer()
 	score, grade := scorer.CalculateScore(result.Issues, result.TotalFiles)
 	resultBytes, err := json.Marshal(result)
-	if err != nil { log.Printf("[Router] WARN: marshal scan result: %v", err); return }
-	record := models.ScanRecord{
-		ID: result.ID, ProjectPath: result.ProjectPath, ProjectName: filepath.Base(result.ProjectPath),
-		Timestamp: result.Timestamp, Duration: result.Duration, TotalFiles: result.TotalFiles,
-		ScannedFiles: result.ScannedFiles, AppliedRules: result.AppliedRules, TotalIssues: result.Summary.Total,
-		OverallScore: score, Grade: string(grade), AIStatus: result.AIStatus, AIFiles: result.AIFiles,
-		ResultJSON: string(resultBytes), CreatedAt: result.Timestamp,
+	if err != nil {
+		log.Printf("[Router] WARN: marshal scan result: %v", err)
+		return
 	}
-	if err := r.store.SaveScanRecord(record); err != nil { log.Printf("[Router] WARN: persist scan record: %v", err) }
+	record := models.ScanRecord{
+		ID:           result.ID,
+		ProjectPath:  result.ProjectPath,
+		ProjectName:  filepath.Base(result.ProjectPath),
+		Timestamp:    result.Timestamp,
+		Duration:     result.Duration,
+		TotalFiles:   result.TotalFiles,
+		ScannedFiles: result.ScannedFiles,
+		AppliedRules: result.AppliedRules,
+		TotalIssues:  result.Summary.Total,
+		OverallScore: score,
+		Grade:        string(grade),
+		AIStatus:     result.AIStatus,
+		AIFiles:      result.AIFiles,
+		ResultJSON:   string(resultBytes),
+		CreatedAt:    result.Timestamp,
+	}
+	if err := r.store.SaveScanRecord(record); err != nil {
+		log.Printf("[Router] WARN: persist scan record: %v", err)
+	}
 }
 
 func normalizeAISeverity(raw string, rule models.CheckRule) models.Severity {
 	switch strings.ToLower(raw) {
-	case "error", "err", "e", "严重": return models.SeverityError
-	case "warning", "warn", "w", "警告": return models.SeverityWarning
-	case "info", "i", "提示", "information": return models.SeverityInfo
-	case "hint", "suggestion", "h", "建议": return models.SeverityHint
+	case "error", "err", "e", "严重":
+		return models.SeverityError
+	case "warning", "warn", "w", "警告":
+		return models.SeverityWarning
+	case "info", "i", "提示", "information":
+		return models.SeverityInfo
+	case "hint", "suggestion", "h", "建议":
+		return models.SeverityHint
 	}
-	if rule.Severity != "" { return rule.Severity }; return models.SeverityWarning
+	if rule.Severity != "" {
+		return rule.Severity
+	}
+	return models.SeverityWarning
 }
 
 func resolveAIViolationLine(fileLines []string, v ai.AIViolation) (line int, snippet string, verified bool) {
-	n := len(fileLines); if n == 0 { return v.Line, strings.TrimSpace(v.Code), false }
-	line = v.Line; if line < 1 || line > n { line = 1 }
+	n := len(fileLines)
+	if n == 0 {
+		return v.Line, strings.TrimSpace(v.Code), false
+	}
+	line = v.Line
+	if line < 1 || line > n {
+		line = 1
+	}
 	snippet = strings.TrimSpace(fileLines[line-1])
-	code := strings.TrimSpace(v.Code); if code == "" { return line, snippet, false }
-	normCode := collapseWhitespace(code); normSnippet := collapseWhitespace(snippet)
-	if strings.Contains(normSnippet, normCode) || strings.Contains(normCode, normSnippet) { return line, snippet, true }
+	code := strings.TrimSpace(v.Code)
+	if code == "" {
+		return line, snippet, false
+	}
+	normCode := collapseWhitespace(code)
+	normSnippet := collapseWhitespace(snippet)
+	if strings.Contains(normSnippet, normCode) || strings.Contains(normCode, normSnippet) {
+		return line, snippet, true
+	}
 	for i, l := range fileLines {
-		if strings.Contains(collapseWhitespace(l), normCode) { return i + 1, strings.TrimSpace(l), true }
+		if strings.Contains(collapseWhitespace(l), normCode) {
+			return i + 1, strings.TrimSpace(l), true
+		}
 	}
 	return line, snippet, false
 }
@@ -334,95 +647,175 @@ func (r *Router) handleAIScan(w http.ResponseWriter, req *http.Request) { r.hand
 
 // GET /api/scan/progress — SSE 进度流
 func (r *Router) handleScanProgress(w http.ResponseWriter, req *http.Request) {
-	if req.Method != "GET" { writeError(w, http.StatusMethodNotAllowed, "Method not allowed"); return }
+	if req.Method != "GET" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
 	flusher, ok := w.(http.Flusher)
-	if !ok { writeError(w, http.StatusInternalServerError, "Streaming unsupported"); return }
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "Streaming unsupported")
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	ctx := req.Context()
-	ch := r.progressBus.Subscribe(); defer r.progressBus.Unsubscribe(ch)
-	fmt.Fprintf(w, ": connected\n\n"); flusher.Flush()
-	ticker := time.NewTicker(15 * time.Second); defer ticker.Stop()
+	ch := r.progressBus.Subscribe()
+	defer r.progressBus.Unsubscribe(ch)
+	fmt.Fprintf(w, ": connected\n\n")
+	flusher.Flush()
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done(): return
-		case <-ticker.C: fmt.Fprintf(w, ": heartbeat\n\n"); flusher.Flush()
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			fmt.Fprintf(w, ": heartbeat\n\n")
+			flusher.Flush()
 		case ev, ok := <-ch:
-			if !ok { return }
-			data, err := json.Marshal(ev); if err != nil { continue }
-			fmt.Fprintf(w, "data: %s\n\n", data); flusher.Flush()
+			if !ok {
+				return
+			}
+			data, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			fmt.Fprintf(w, "data: %s\n\n", data)
+			flusher.Flush()
 		}
 	}
 }
 
 // GET/DELETE /api/scan/record
 func (r *Router) handleScanRecord(w http.ResponseWriter, req *http.Request) {
-	scanID := req.URL.Query().Get("id"); if scanID == "" { writeError(w, http.StatusBadRequest, "id required"); return }
+	scanID := req.URL.Query().Get("id")
+	if scanID == "" {
+		writeError(w, http.StatusBadRequest, "id required")
+		return
+	}
 	switch req.Method {
 	case "GET":
 		result, err := r.loadScanResult(scanID)
-		if err != nil { writeError(w, http.StatusInternalServerError, "Failed: "+err.Error()); return }
-		if result == nil { writeError(w, http.StatusNotFound, "Not found"); return }
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed: "+err.Error())
+			return
+		}
+		if result == nil {
+			writeError(w, http.StatusNotFound, "Not found")
+			return
+		}
 		writeJSON(w, http.StatusOK, result)
 	case "DELETE":
-		r.mu.Lock(); delete(r.scanStore, scanID); r.mu.Unlock()
-		if err := r.store.DeleteScanRecord(scanID); err != nil { writeError(w, http.StatusInternalServerError, "Failed: "+err.Error()); return }
+		r.mu.Lock()
+		delete(r.scanStore, scanID)
+		r.mu.Unlock()
+		if err := r.store.DeleteScanRecord(scanID); err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed: "+err.Error())
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"message": "deleted", "id": scanID})
-	default: writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 	}
 }
 
 // GET /api/scan/records
 func (r *Router) handleAllScanRecords(w http.ResponseWriter, req *http.Request) {
-	if req.Method != "GET" { writeError(w, http.StatusMethodNotAllowed, "Method not allowed"); return }
+	if req.Method != "GET" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
 	records, err := r.store.GetAllScanRecords()
-	if err != nil { writeJSON(w, http.StatusOK, []models.ScanHistory{}); return }
-	if records == nil { records = []models.ScanHistory{} }
+	if err != nil {
+		writeJSON(w, http.StatusOK, []models.ScanHistory{})
+		return
+	}
+	if records == nil {
+		records = []models.ScanHistory{}
+	}
 	writeJSON(w, http.StatusOK, records)
 }
 
 // filterRulesByFile selects rules relevant to a file based on extension match.
 func filterRulesByFile(filePath string, rules []models.CheckRule) []models.CheckRule {
-	if len(rules) == 0 { return rules }
-	ext := strings.ToLower(filepath.Ext(filePath)); base := strings.ToLower(filepath.Base(filePath))
-	if ext == "" && base == "" { return rules }
+	if len(rules) == 0 {
+		return rules
+	}
+	ext := strings.ToLower(filepath.Ext(filePath))
+	base := strings.ToLower(filepath.Base(filePath))
+	if ext == "" && base == "" {
+		return rules
+	}
 	extToCat := map[string][]string{
 		".html": {"html", "html-a11y", "html-semantic", "html-seo", "accessibility"},
 		".vue":  {"vue", "html", "js-ts", "html-a11y", "html-semantic", "html-seo"},
 		".jsx":  {"react", "js-ts", "jsx"}, ".tsx": {"react", "js-ts", "tsx"},
-		".js":   {"js-ts", "javascript"}, ".ts": {"js-ts", "typescript"},
-		".css":  {"css"}, ".scss": {"css", "scss"},
+		".js": {"js-ts", "javascript"}, ".ts": {"js-ts", "typescript"},
+		".css": {"css"}, ".scss": {"css", "scss"},
 	}
 	cats := extToCat[ext]
 	out := make([]models.CheckRule, 0, len(rules))
 	for _, rule := range rules {
 		if len(rule.Files) > 0 {
 			matched := false
-			for _, pat := range rule.Files { if matchedFilePattern(pat, filePath, base, ext) { matched = true; break } }
-			if matched { out = append(out, rule) }; continue
+			for _, pat := range rule.Files {
+				if matchedFilePattern(pat, filePath, base, ext) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				out = append(out, rule)
+			}
+			continue
 		}
 		if len(cats) > 0 {
 			matched := false
-			for _, c := range cats { if strings.EqualFold(string(rule.Category), c) { matched = true; break } }
-			if matched { out = append(out, rule) }; continue
+			for _, c := range cats {
+				if strings.EqualFold(string(rule.Category), c) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				out = append(out, rule)
+			}
+			continue
 		}
 		out = append(out, rule)
 	}
-	if len(out) == 0 && len(rules) > 0 { limit := 5; if len(rules) < limit { limit = len(rules) }; out = rules[:limit] }
+	if len(out) == 0 && len(rules) > 0 {
+		limit := 5
+		if len(rules) < limit {
+			limit = len(rules)
+		}
+		out = rules[:limit]
+	}
 	return out
 }
 
 func matchedFilePattern(pattern, filePath, base, ext string) bool {
-	if strings.HasPrefix(pattern, "./") { pattern = pattern[2:] }
-	if !strings.Contains(pattern, "*") && !strings.Contains(pattern, "/") { return base == strings.ToLower(pattern) }
-	if strings.HasPrefix(pattern, "*.") { return strings.ToLower(pattern[1:]) == ext }
-	lowPath := strings.ToLower(filePath); lowPat := strings.ToLower(pattern)
+	if strings.HasPrefix(pattern, "./") {
+		pattern = pattern[2:]
+	}
+	if !strings.Contains(pattern, "*") && !strings.Contains(pattern, "/") {
+		return base == strings.ToLower(pattern)
+	}
+	if strings.HasPrefix(pattern, "*.") {
+		return strings.ToLower(pattern[1:]) == ext
+	}
+	lowPath := strings.ToLower(filePath)
+	lowPat := strings.ToLower(pattern)
 	if strings.Contains(lowPat, "**") {
 		parts := strings.Split(lowPat, "**")
-		if len(parts) == 2 { return strings.HasPrefix(lowPath, parts[0]) && strings.HasSuffix(lowPath, parts[1]) }
+		if len(parts) == 2 {
+			return strings.HasPrefix(lowPath, parts[0]) && strings.HasSuffix(lowPath, parts[1])
+		}
 	}
 	return strings.Contains(lowPath, lowPat)
 }
+
+

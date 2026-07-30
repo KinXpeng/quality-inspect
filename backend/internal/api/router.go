@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"quality-inspect/internal/checker"
 	"quality-inspect/internal/models"
 	"quality-inspect/internal/rules"
 	"quality-inspect/internal/store"
@@ -53,28 +52,28 @@ func NewRouter(s *store.Store) *Router {
 
 type ProgressBus struct {
 	mu          sync.RWMutex
-	subscribers map[chan checker.ProgressEvent]bool
+	subscribers map[chan models.ProgressEvent]bool
 }
 
 func NewProgressBus() *ProgressBus {
-	return &ProgressBus{subscribers: make(map[chan checker.ProgressEvent]bool)}
+	return &ProgressBus{subscribers: make(map[chan models.ProgressEvent]bool)}
 }
 
-func (pb *ProgressBus) Subscribe() chan checker.ProgressEvent {
-	ch := make(chan checker.ProgressEvent, 200)
+func (pb *ProgressBus) Subscribe() chan models.ProgressEvent {
+	ch := make(chan models.ProgressEvent, 200)
 	pb.mu.Lock()
 	pb.subscribers[ch] = true
 	pb.mu.Unlock()
 	return ch
 }
 
-func (pb *ProgressBus) Unsubscribe(ch chan checker.ProgressEvent) {
+func (pb *ProgressBus) Unsubscribe(ch chan models.ProgressEvent) {
 	pb.mu.Lock()
 	if _, ok := pb.subscribers[ch]; ok { delete(pb.subscribers, ch); close(ch) }
 	pb.mu.Unlock()
 }
 
-func (pb *ProgressBus) Publish(ev checker.ProgressEvent) {
+func (pb *ProgressBus) Publish(ev models.ProgressEvent) {
 	pb.mu.RLock()
 	defer pb.mu.RUnlock()
 	for ch := range pb.subscribers {

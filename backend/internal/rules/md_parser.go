@@ -198,10 +198,10 @@ func ParseMdRules(content, docName string) *models.ParseMdRulesResponse {
 						}
 					case "pattern":
 						if currentRule.Pattern == "" {
-							// 从代码块提取第一行作为 pattern
+							// 从代码块提取第一行作为 pattern 提示
 							firstLine := strings.TrimSpace(codeBlockLines[0])
 							firstLine = strings.Trim(firstLine, "`/ ")
-							currentRule.Pattern = regexp.QuoteMeta(firstLine)
+							currentRule.Pattern = firstLine
 						}
 					}
 				}
@@ -311,15 +311,9 @@ func ParseMdRules(content, docName string) *models.ParseMdRulesResponse {
 
 			case "pattern":
 				fieldValue = strings.Trim(fieldValue, "`\"' ")
+				// 直接存储 pattern 值，不做正则编译验证（不再使用正则扫描）
 				if fieldValue != "" {
-					// 尝试编译正则验证
-					_, err := regexp.Compile(fieldValue)
-					if err != nil {
-						// 不是有效正则，当做纯文本关键词搜索
-						currentRule.Pattern = regexp.QuoteMeta(fieldValue)
-					} else {
-						currentRule.Pattern = fieldValue
-					}
+					currentRule.Pattern = fieldValue
 				}
 				lastCodeBlockField = "pattern"
 

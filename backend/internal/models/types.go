@@ -235,13 +235,32 @@ type ImprovementItem struct {
 	QuickWin      bool     `json:"quickWin"`
 }
 
+// ---- SSE 进度事件 ----
+
+// ProgressEvent 描述扫描过程中的一个进度点
+type ProgressEvent struct {
+	Type          string `json:"type"`                     // phase | file | rule | issue | done | ai-start | ai-file | complete
+	Phase         string `json:"phase,omitempty"`           // regex | triage | ai
+	File          string `json:"file,omitempty"`            // 当前处理的文件路径
+	Current       int    `json:"current"`
+	Total         int    `json:"total"`
+	RuleID        string `json:"ruleId,omitempty"`
+	IssuesFound   int    `json:"issuesFound,omitempty"`
+	RulesApplied  int    `json:"rulesApplied,omitempty"`
+	SkippedReason string `json:"skippedReason,omitempty"`
+	Message       string `json:"message,omitempty"`
+	Timestamp     int64  `json:"timestamp"`
+	CurrentFile   string `json:"currentFile,omitempty"`     // 当前正在分析的源文件名（仅 AI 阶段）
+	AIStatus      string `json:"aiStatus,omitempty"`        // AI 调用状态: calling | parsing | success | failed
+}
+
 // ---- API 请求/响应 ----
 
 // ScanRequest 扫描请求
 type ScanRequest struct {
-	ProjectPath string       `json:"projectPath"`
-	FileFilter  []string     `json:"fileFilter,omitempty"`
-	RuleIDs     []string     `json:"ruleIds,omitempty"`
+	ProjectPath string   `json:"projectPath"`
+	FileFilter  []string `json:"fileFilter,omitempty"`
+	RuleIDs     []string `json:"ruleIds,omitempty"`
 	ProfileID   string   `json:"profileId,omitempty"`
 }
 
@@ -263,12 +282,14 @@ type ParseMdRulesResponse struct {
 
 // AIConfig AI 模型配置
 type AIConfig struct {
-	Provider     string `json:"provider"`                // openai | deepseek | glm | custom
-	Endpoint     string `json:"endpoint"`                // 基础 URL（如 https://api.deepseek.com）或完整 URL
-	APIKey       string `json:"apiKey"`
-	Model        string `json:"model"`                   // 模型名
-	UseFullPath  bool   `json:"useFullPath,omitempty"`   // endpoint 是否是完整 URL（含 /v1/chat/completions 或 /v1/messages 等）
-	MaxDeepFiles int    `json:"maxDeepFiles,omitempty"`  // AI 深度审查最多处理的文件数，默认 40
+	Provider        string `json:"provider"`                  // openai | deepseek | glm | custom
+	Endpoint        string `json:"endpoint"`                  // 基础 URL（如 https://api.deepseek.com）或完整 URL
+	APIKey          string `json:"apiKey"`
+	Model           string `json:"model"`                     // 模型名
+	UseFullPath     bool   `json:"useFullPath,omitempty"`     // endpoint 是否是完整 URL（含 /v1/chat/completions 或 /v1/messages 等）
+	MaxDeepFiles    int    `json:"maxDeepFiles,omitempty"`    // AI 深度审查最多处理的文件数，默认 100
+	TimeoutEnabled  bool   `json:"timeoutEnabled,omitempty"`  // 是否启用 AI 单文件超时，默认关闭
+	TimeoutSeconds  int    `json:"timeoutSeconds,omitempty"`  // AI 单文件超时秒数，启用后默认 60
 }
 
 // ---- 历史记录 ----
