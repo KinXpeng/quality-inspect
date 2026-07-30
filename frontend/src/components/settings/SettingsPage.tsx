@@ -96,48 +96,53 @@ export default function SettingsPage() {
   }
 
   // 加载现有配置
+  // ai_config 表（通过 api.getAIConfig 获取）是当前激活供应商的权威源。
+  // 之前用 Object.keys(allConfigs)[0] 推断激活态在以下场景会出错：
+  //   1. 用户保存了多个供应商且 ai_config 指向的不是第一个
+  //   2. 用户曾保存过 provider 为空被服务端归一化为 'custom'
+  //   3. 用户先添加了自定义名（含）再切菜单，会跳到一个不在预设里也不在 ai_config 里的"假激活"
   useEffect(() => {
     (async () => {
-      try {
-        // 获取所有供应商的已保存配置
-        const allConfigs = await api.getAllProviderConfigs()
-        const providerIds = Object.keys(allConfigs)
-        setAllProviderIds(providerIds)
-        if (providerIds.length > 0) {
-          // 自动选中第一个已配置的供应商，恢复其配置
-          const first = providerIds[0]
-          const savedCfg = allConfigs[first]
-          const presets = PROVIDERS.find(p => p.id === first)
-          setConfig(prev => ({
-            ...prev,
-            provider: first as AIConfig['provider'],
-            endpoint: savedCfg.endpoint || (presets ? presets.endpoint : ''),
-            model: savedCfg.model || (presets ? presets.model : ''),
-            apiKey: savedCfg.apiKey || '',
-            useFullPath: savedCfg.useFullPath || false,
-            // 默认值从 40 改为 100；如果保存的值 < 100（旧默认值），自动升级为 100
-            maxDeepFiles: (savedCfg.maxDeepFiles && savedCfg.maxDeepFiles >= 100) ? savedCfg.maxDeepFiles : 100,
-            timeoutEnabled: savedCfg.timeoutEnabled || false,
-            timeoutSeconds: savedCfg.timeoutSeconds || 60,
-          }))
-        } else {
-          // 没有任何已配置的供应商，使用默认值
-          try {
-            const cfg = await api.getAIConfig()
-            if (cfg.provider) {
-              setConfig(prev => ({ ...prev, ...cfg }))
-            }
-          } catch { /* ignore */ }
-        }
-      } catch {
-        // 兜底：走旧接口
-        try {
-          const cfg = await api.getAIConfig()
-          if (cfg.provider) {
-            setConfig(prev => ({ ...prev, ...cfg }))
-          }
-        } catch { /* ignore */ }
+      // 并行拉取所有已保存的供应商配置 + 当前激活配置
+      const [configsResult, activeResult] = await Promise.allSettled([
+        api.getAllProviderConfigs(),
+        api.getAIConfig(),
+      ])
+      const allConfigs: Record<string, AIConfig> =
+        configsResult.status === 'fulfilled' ? configsResult.value : {}
+      const active: AIConfig | null =
+        activeResult.status === 'fulfilled' ? activeResult.value : null
+      const providerIds = Object.keys(allConfigs)
+      setAllProviderIds(providerIds)
+
+      // 决定高亮哪个供应商：
+      //   1. 优先 ai_config（权威源），它表示"当前正在使用"的供应商
+      //   2. 没有 ai_config 但有已保存的供应商，回退到第一个已保存的
+      //   3. 都没有，保留默认（provider: 'deepseek'）
+      let activeProvider: string | null = null
+      if (active && active.provider) {
+        activeProvider = active.provider
+      } else if (providerIds.length > 0) {
+        activeProvider = providerIds[0]
       }
+
+      if (!activeProvider) return
+
+      // 加载该供应商的详细配置：已保存的 > 预设
+      const savedCfg = allConfigs[activeProvider]
+      const presets = PROVIDERS.find(p => p.id === activeProvider)
+      setConfig(prev => ({
+        ...prev,
+        provider: activeProvider as AIConfig['provider'],
+        endpoint: savedCfg?.endpoint || (presets ? presets.endpoint : ''),
+        model: savedCfg?.model || (presets ? presets.model : ''),
+        apiKey: savedCfg?.apiKey || '',
+        useFullPath: savedCfg?.useFullPath || false,
+        // 默认值从 40 改为 100；如果保存的值 < 100（旧默认值），自动升级为 100
+        maxDeepFiles: (savedCfg?.maxDeepFiles && savedCfg.maxDeepFiles >= 100) ? savedCfg.maxDeepFiles : 100,
+        timeoutEnabled: savedCfg?.timeoutEnabled || false,
+        timeoutSeconds: savedCfg?.timeoutSeconds || 60,
+      }))
     })()
   }, [])
 
@@ -346,14 +351,26 @@ export default function SettingsPage() {
 
         {/* 供应商选择 */}
         <div>
-          <label className="text-xs font-medium text-surface-500 mb-2 block dark:text-surface-400">API 供应商</label>
+          <div className="flex items-center justify-between mb-2">
+            <label className="text-xs font-medium text-surface-500 dark:text-surface-400">API 供应商</label>
+            {/* 当前生效状态条：明确告诉用户"到底是哪个供应商在生效" */}
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800/60 text-[11px] font-medium">
+              <span className="relative flex h-1.5 w-1.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-green-500" />
+              </span>
+              <span className="text-green-700 dark:text-green-400">
+                正在使用 <span className="font-semibold">{providerLabel(config.provider)}</span>
+              </span>
+            </div>
+          </div>
           <div className="grid grid-cols-4 gap-2">
             {PROVIDERS.map(prov => (
               <button
                 key={prov.id}
                 onClick={() => selectProvider(prov.id)}
                 className={clsx(
-                  'flex flex-col items-center gap-1 p-3 rounded-lg border text-xs font-medium transition-all',
+                  'flex flex-col items-center gap-1 p-3 rounded-lg border text-xs font-medium transition-all relative',
                   config.provider === prov.id
                     ? 'border-brand-500 bg-brand-50 text-brand-700 dark:border-brand-400 dark:bg-brand-900/30 dark:text-brand-400'
                     : 'border-surface-200 text-surface-500 hover:border-surface-300 dark:border-surface-800 dark:text-surface-400 dark:hover:border-surface-700'
@@ -361,6 +378,14 @@ export default function SettingsPage() {
               >
                 <prov.icon size={18} />
                 {prov.label}
+                {config.provider === prov.id && (
+                  <span
+                    className="absolute -top-1.5 -right-1.5 flex items-center justify-center w-4 h-4 rounded-full bg-green-500 text-white shadow-sm"
+                    title="当前生效"
+                  >
+                    <Check size={9} strokeWidth={3} />
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -385,6 +410,9 @@ export default function SettingsPage() {
                         onClick={() => selectProvider(id)}
                         className="flex items-center gap-1 hover:opacity-80"
                       >
+                        {config.provider === id && (
+                          <Check size={10} className="text-green-600 dark:text-green-400" strokeWidth={3} />
+                        )}
                         <Globe size={11} />
                         {providerLabel(id)}
                       </button>

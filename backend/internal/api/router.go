@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -15,6 +16,13 @@ import (
 	"quality-inspect/internal/store"
 )
 
+// scanHandle 记录一次正在运行的扫描任务的句柄，用于外部触发取消
+type scanHandle struct {
+	scanID    string
+	cancel    context.CancelFunc
+	startedAt time.Time
+}
+
 // Router handles HTTP API routing
 type Router struct {
 	mux          *http.ServeMux
@@ -23,6 +31,8 @@ type Router struct {
 	store        *store.Store
 	mu           sync.RWMutex
 	progressBus *ProgressBus
+	activeScans map[string]*scanHandle
+	scansMu     sync.Mutex
 }
 
 // NewRouter creates a new API router backed by SQLite store.
@@ -33,6 +43,7 @@ func NewRouter(s *store.Store) *Router {
 		profileStore: make(map[string]*models.CheckProfile),
 		store:        s,
 		progressBus:  NewProgressBus(),
+		activeScans:  make(map[string]*scanHandle),
 	}
 
 	if err := s.SeedBuiltinRules(rules.GetBuiltinRules()); err != nil {
@@ -102,6 +113,7 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/scan", r.handleScan)
 	r.mux.HandleFunc("/api/scan/ai", r.handleAIScan)
 	r.mux.HandleFunc("/api/scan/progress", r.handleScanProgress)
+	r.mux.HandleFunc("/api/scan/cancel", r.handleScanCancel)
 	r.mux.HandleFunc("/api/scan/record", r.handleScanRecord)
 	r.mux.HandleFunc("/api/scan/records", r.handleAllScanRecords)
 	r.mux.HandleFunc("/api/project/detect", r.handleDetectProject)

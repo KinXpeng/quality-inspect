@@ -307,16 +307,6 @@ export default function ScannerPage() {
     }
   }, [allRules, selectedRuleIds])
 
-  // 已启用规则数（按项目类型过滤）
-  const enabledRulesCount = useMemo(() => {
-    const count = new Set(
-      [...builtinRules, ...customRules]
-        .filter(r => r.enabled && matchesProjectType(r.projectType, projectType))
-        .map(r => r.id)
-    ).size
-    return count
-  }, [builtinRules, customRules, projectType])
-
   // 方案统计：若选中了方案，按其筛选条件预估应用规则数（前端只做粗略统计）
   const profileStats = useMemo(() => {
     if (!selectedProfileId) return null
@@ -411,13 +401,16 @@ export default function ScannerPage() {
 
   // Scan complete
   if (scanResult) {
-    const { summary, fileReports = [] } = scanResult
+    // 防御性处理：用 ?? 兼容 undefined，用 Array.isArray 兼容 null，
+    // 避免后端返回不完整字段时 .filter 崩溃
+    const summary = scanResult.summary ?? { total: 0, bySeverity: {} as Record<Severity, number>, byCategory: {} }
+    const fileReports = Array.isArray(scanResult.fileReports) ? scanResult.fileReports : []
     const severityItems: { severity: Severity; count: number; color: string; bg: string }[] = [
-      { severity: 'error', count: summary.bySeverity.error || 0, color: 'text-red-600 dark:text-red-400', bg: 'bg-red-50 dark:bg-red-900/30' },
-      { severity: 'warning', count: summary.bySeverity.warning || 0, color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-50 dark:bg-amber-900/30' },
-      { severity: 'info', count: summary.bySeverity.info || 0, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/30' },
-      { severity: 'hint', count: summary.bySeverity.hint || 0, color: 'text-surface-500 dark:text-surface-400', bg: 'bg-surface-50 dark:bg-surface-800' },
-    ]
+      { severity: 'error', count: summary.bySeverity?.error || 0, color: 'text-red-600 dark:text-red-400', bg: 'bg-red-50 dark:bg-red-900/30' },
+      { severity: 'warning', count: summary.bySeverity?.warning || 0, color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-50 dark:bg-amber-900/30' },
+      { severity: 'info', count: summary.bySeverity?.info || 0, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/30' },
+      { severity: 'hint', count: summary.bySeverity?.hint || 0, color: 'text-surface-500 dark:text-surface-400', bg: 'bg-surface-50 dark:bg-surface-800' },
+    ] 
 
     // Files with issues (sorted by issue count desc)
     const filesWithIssues = fileReports
@@ -668,23 +661,6 @@ export default function ScannerPage() {
           <ProfileSelect profiles={profiles} value={selectedProfileId} onChange={setSelectedProfileId} />
         </div>
         <div className="flex items-center gap-3 flex-shrink-0 flex-wrap">
-          {/* 已启用规则统计 */}
-          {!profileStats && enabledRulesCount > 0 && (
-            <div className="flex items-center gap-1 text-xs whitespace-nowrap px-3 py-1.5 rounded-lg bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800">
-              <CheckCircle2 size={12} className="text-green-600 dark:text-green-400" />
-              <span className="text-green-700 dark:text-green-400">
-                已启用 <span className="font-semibold tabular-nums">{enabledRulesCount}</span> 条
-              </span>
-            </div>
-          )}
-          {!profileStats && enabledRulesCount === 0 && builtinRules.length > 0 && (
-            <div className="flex items-center gap-1 text-xs whitespace-nowrap px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
-              <AlertTriangle size={12} className="text-amber-600 dark:text-amber-400" />
-              <span className="text-amber-700 dark:text-amber-400">
-                暂未启用任何规则
-              </span>
-            </div>
-          )}
           {/* 规则来源统计 —— 选方案时按方案统计，否则按手动选择统计 */}
           <div className="flex items-center gap-2 text-xs whitespace-nowrap px-3 py-1.5 rounded-lg bg-surface-50 dark:bg-surface-800/60 border border-surface-100 dark:border-surface-700/50">
             <ListFilter size={12} className="text-surface-400 dark:text-surface-500" />
@@ -1019,7 +995,10 @@ function ScanningView({ projectName }: { projectName: string }) {
   const appendScanLog = useStore(s => s.appendScanLog)
   const setScanProgress = useStore(s => s.setScanProgress)
   const clearScanLogs = useStore(s => s.clearScanLogs)
+  const cancelScan = useStore(s => s.cancelScan)
   const logEndRef = useRef<HTMLDivElement>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false)
 
   // 打开 SSE 流
   useEffect(() => {
@@ -1048,27 +1027,30 @@ function ScanningView({ projectName }: { projectName: string }) {
           // AI 审查开始
           appendScanLog('phase', `🤖 ${ev.message || '开始 AI 智能审查'}`)
           setScanProgress({ current: 0, total: ev.total || 0, phase: 'ai' })
-        } else if (ev.type === 'ai-file-start') {
-          // AI 开始审查某个文件
-          const fileName = ev.file ? ev.file.split('/').pop() : ''
-          appendScanLog('info', `🔍 审查中 (${ev.current}/${ev.total}): ${fileName}`)
-          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
-        } else if (ev.type === 'ai-file-done') {
-          // AI 完成某个文件的审查（成功）
-          appendScanLog(ev.issuesFound > 0 ? 'warn' : 'success', ev.message || `完成: ${ev.file}`)
-          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
-        } else if (ev.type === 'ai-file-error') {
-          // AI 审查某个文件失败
-          appendScanLog('warn', ev.message || `失败: ${ev.file}`)
-          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
-        } else if (ev.type === 'ai-file-skip') {
-          // 文件被跳过
-          appendScanLog('info', ev.message || `跳过: ${ev.file}`)
-          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
+        } else if (ev.type === 'ai-file') {
+          // 后端 ai-file 事件根据 aiStatus 区分：calling / success / failed
+          // 这是 AI 阶段的主要进度来源，之前前端没匹配导致日志一直停在第一条
+          const fileName = ev.currentFile ? ev.currentFile.split('/').pop() : ''
+          const total = ev.total || 0
+          const current = ev.current || 0
+          if (ev.aiStatus === 'calling') {
+            appendScanLog('info', `🔍 审查中 (${current}/${total}): ${fileName}`)
+          } else if (ev.aiStatus === 'success') {
+            appendScanLog('success', `✓ 完成 (${current}/${total}): ${fileName} — ${ev.message || ''}`)
+          } else if (ev.aiStatus === 'failed') {
+            appendScanLog('warn', `⚠ 失败 (${current}/${total}): ${fileName} — ${ev.message || ''}`)
+          } else if (ev.aiStatus === 'parsing') {
+            // 预留状态（暂时跟 calling 同处理）
+            appendScanLog('info', `🔍 解析中 (${current}/${total}): ${fileName}`)
+          }
+          setScanProgress({ current, total, phase: 'ai' })
         } else if (ev.type === 'ai-progress') {
           // 兼容旧版进度事件
           appendScanLog('info', ev.message || `AI 审查进度 ${ev.current}/${ev.total}`)
           setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
+        } else if (ev.type === 'cancelled') {
+          // 用户取消事件
+          appendScanLog('warn', `🚫 ${ev.message || '扫描已取消'}`)
         } else if (ev.type === 'done') {
           appendScanLog('success', ev.message || '阶段完成')
         } else if (ev.type === 'complete') {
@@ -1109,12 +1091,39 @@ function ScanningView({ projectName }: { projectName: string }) {
     <div className="p-6">
       <div className="max-w-3xl mx-auto space-y-4">
         {/* 状态卡片 */}
-        <div className="card p-8 text-center">
+        <div className="card p-8 text-center relative">
           <div className="relative w-20 h-20 mx-auto mb-4">
             <div className="absolute inset-0 rounded-full border-4 border-brand-100 dark:border-brand-900/40" />
             <div className="absolute inset-0 rounded-full border-4 border-brand-600 border-t-transparent animate-spin" />
             <Search size={28} className="absolute inset-0 m-auto text-brand-600" />
           </div>
+          {/* 取消按钮 —— 右上角红色 ghost，hover 时凸显，可一键中断当前扫描 */}
+          <button
+            type="button"
+            onClick={() => setShowCancelConfirm(true)}
+            disabled={cancelling}
+            className={clsx(
+              'absolute top-3 right-3 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium',
+              'border border-surface-200 dark:border-surface-700',
+              'text-surface-500 dark:text-surface-400',
+              'hover:text-red-600 hover:border-red-200 hover:bg-red-50',
+              'dark:hover:text-red-400 dark:hover:border-red-700/50 dark:hover:bg-red-900/20',
+              'transition-colors disabled:opacity-50 disabled:cursor-not-allowed',
+            )}
+            title="取消当前扫描"
+          >
+            {cancelling ? (
+              <>
+                <Loader2 size={12} className="animate-spin" />
+                取消中…
+              </>
+            ) : (
+              <>
+                <X size={12} />
+                取消扫描
+              </>
+            )}
+          </button>
           <h2 className="text-lg font-semibold text-surface-900 mb-1 dark:text-surface-100">
             正在扫描<span className="animate-pulse">…</span>
           </h2>
@@ -1189,6 +1198,56 @@ function ScanningView({ projectName }: { projectName: string }) {
           </div>
         </div>
       </div>
+
+      {/* 取消扫描确认 Modal —— 避免误触，点击确认后调用 store.cancelScan() */}
+      <Modal open={showCancelConfirm} onClose={() => !cancelling && setShowCancelConfirm(false)}>
+        <div className="bg-white dark:bg-surface-900 rounded-xl shadow-modal w-full max-w-sm animate-scale-in overflow-hidden">
+          <div className="h-1 bg-gradient-to-r from-red-400 via-red-500 to-orange-500" />
+          <div className="px-6 pt-5 pb-3 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-red-50 dark:bg-red-500/10 flex items-center justify-center flex-shrink-0">
+              <AlertTriangle size={20} className="text-red-600 dark:text-red-400" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-surface-900 dark:text-surface-100">取消扫描？</h3>
+              <p className="text-xs text-surface-500 dark:text-surface-400">当前 AI 分析将立即中止</p>
+            </div>
+          </div>
+          <div className="px-6 pb-5">
+            <p className="text-sm text-surface-600 dark:text-surface-400 leading-relaxed">
+              取消后已分析的文件会保留结果，未分析的文件将被跳过。是否继续？
+            </p>
+          </div>
+          <div className="flex items-center justify-end gap-2 px-6 py-3 border-t border-surface-100 dark:border-surface-800 bg-surface-50/50 dark:bg-surface-800/30">
+            <button
+              type="button"
+              onClick={() => setShowCancelConfirm(false)}
+              disabled={cancelling}
+              className="btn btn-secondary btn-sm"
+            >
+              继续扫描
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (cancelling) return
+                setCancelling(true)
+                appendScanLog('warn', '正在请求取消扫描…')
+                try {
+                  await cancelScan()
+                } finally {
+                  setCancelling(false)
+                  setShowCancelConfirm(false)
+                }
+              }}
+              disabled={cancelling}
+              className="btn btn-danger btn-sm"
+            >
+              {cancelling ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />}
+              {cancelling ? '取消中…' : '确认取消'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

@@ -43,7 +43,17 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 	aiCfg := unmaskedCfgs[0]
 	startTime := time.Now()
 
-	// 2. 加载规则
+	// 2. 创建可取消 context 并注册到 activeScans，
+	//    这样 handleScanCancel 可以主动取消正在跑的扫描。
+	//    注意：要基于 context.Background() 而不是 req.Context()，
+	//    否则前端切换菜单/关闭页面导致 fetch abort 时会被连累误取消。
+	scanID := generateID()
+	scanCtx, cancelScan := context.WithCancel(context.Background())
+	startedAt := time.Now()
+	r.registerActiveScan(scanID, cancelScan, startedAt)
+	defer r.unregisterActiveScan(scanID)
+
+	// 3. 加载规则
 	applicableRules, ruleMap, loadErr := r.loadScanRules(scanReq)
 	if loadErr != nil {
 		writeError(w, http.StatusInternalServerError, loadErr.Error())
@@ -54,7 +64,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// 3. 扫描文件
+	// 4. 扫描文件
 	fileList, scanErr := scanner.ScanFiles(absPath, scanReq.FileFilter)
 	if scanErr != nil {
 		writeError(w, http.StatusInternalServerError, "扫描文件失败: "+scanErr.Error())
@@ -63,13 +73,15 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 
 	if len(fileList.Files) == 0 {
 		r.progressBus.Publish(models.ProgressEvent{Type: "done", Phase: "ai", Message: "没有可扫描的文件"})
-		// 返回空结果
-		result := r.collectAndPersist(nil, nil, fileList, applicableRules, absPath, "success", 0, 0, startTime)
+		// 返回空结果。注意 fileReports 必须传空切片（不是 nil），
+		// 否则 json.Marshal 会输出 null，前端解构默认值不会触发，.filter 会崩。
+		empty := []models.FileReport{}
+		result := r.collectAndPersist(nil, empty, fileList, applicableRules, absPath, "success", 0, 0, startTime)
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
 
-	// 4. 构建 file report 基础结构
+	// 5. 构建 file report 基础结构
 	fileReports := make([]models.FileReport, 0, len(fileList.Files))
 	for _, f := range fileList.Files {
 		fileReports = append(fileReports, models.FileReport{
@@ -78,7 +90,7 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		})
 	}
 
-	// 5. 构建 AI providers
+	// 6. 构建 AI providers
 	providers := make([]struct {
 		name string
 		svc  *ai.Service
@@ -101,17 +113,97 @@ func (r *Router) handleScan(w http.ResponseWriter, req *http.Request) {
 		fileTimeout = time.Duration(aiCfg.TimeoutSeconds) * time.Second
 	}
 
-	// 6. 执行 AI 分析
+	// 7. 执行 AI 分析（使用可取消 context）
 	allIssues, aiStatus, aiFilesDone, aiFilesFailed := r.runAIAnalysis(
-		req.Context(), providers, aiCfg, absPath, fileList.Files, fileReports,
+		scanCtx, providers, aiCfg, absPath, fileList.Files, fileReports,
 		applicableRules, ruleMap, fileTimeout,
 	)
 
-	// 7. 汇总并持久化
+	// 8. 检测用户取消：返回 499 + 取消消息（前端可识别）
+	if aiStatus == "cancelled" {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"cancelled": true,
+			"message":   "扫描已取消",
+		})
+		return
+	}
+
+	// 9. 汇总并持久化
 	result := r.collectAndPersist(allIssues, fileReports, fileList, applicableRules,
 		absPath, aiStatus, aiFilesDone, aiFilesFailed, startTime)
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// registerActiveScan 注册一个活跃 scan，以便 handleScanCancel 能够触发取消
+func (r *Router) registerActiveScan(scanID string, cancel context.CancelFunc, startedAt time.Time) {
+	r.scansMu.Lock()
+	defer r.scansMu.Unlock()
+	r.activeScans[scanID] = &scanHandle{
+		scanID:    scanID,
+		cancel:    cancel,
+		startedAt: startedAt,
+	}
+}
+
+// unregisterActiveScan 注销已结束的 scan
+func (r *Router) unregisterActiveScan(scanID string) {
+	r.scansMu.Lock()
+	defer r.scansMu.Unlock()
+	delete(r.activeScans, scanID)
+}
+
+// POST /api/scan/cancel — 取消最近一次活跃扫描（可选带 id）
+func (r *Router) handleScanCancel(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var body struct {
+		ScanID string `json:"scanId"`
+	}
+	_ = readJSON(req, &body)
+
+	r.scansMu.Lock()
+	defer r.scansMu.Unlock()
+
+	if len(r.activeScans) == 0 {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"success": false,
+			"message": "当前没有正在运行的扫描",
+		})
+		return
+	}
+
+	var target *scanHandle
+	if body.ScanID != "" {
+		target = r.activeScans[body.ScanID]
+	}
+	if target == nil {
+		// 没传 ID 时取消最近开始的（取 startedAt 最大值）
+		var latestAt time.Time
+		for _, h := range r.activeScans {
+			if target == nil || h.startedAt.After(latestAt) {
+				target = h
+				latestAt = h.startedAt
+			}
+		}
+	}
+
+	if target == nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"success": false,
+			"message": "未找到对应的活跃扫描",
+		})
+		return
+	}
+
+	target.cancel()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"success": true,
+		"scanId":  target.scanID,
+		"message": "已发送取消信号",
+	})
 }
 
 // scanRequestError 封装请求校验错误
@@ -332,7 +424,21 @@ func (r *Router) runAIAnalysis(
 		Message: fmt.Sprintf("AI 深度分析 %d 个文件（%d 并发）", len(filesToReview), maxWorkers),
 	})
 
+	cancelled := false
 	for _, fr := range filesToReview {
+		// 检查用户取消：发现 ctx 已 Done，立刻发 cancelled 事件并跳出
+		if ctx.Err() != nil {
+			cancelled = true
+			r.progressBus.Publish(models.ProgressEvent{
+				Type: "cancelled", Phase: "ai", Current: int(atomic.LoadInt32(&atomicDone)),
+				Total: len(filesToReview),
+				Message: "用户取消，停止调度新文件",
+			})
+			// 后续未被调度的文件补一个占位结果，防止结果收集循环永久阻塞
+			results <- reviewResult{path: fr.Path, err: fmt.Errorf("cancelled")}
+			continue
+		}
+
 		if atomic.LoadInt32(&aiFailedCount) >= maxConsecutiveAIFailures {
 			go func(path string) {
 				<-sem
@@ -350,6 +456,13 @@ func (r *Router) runAIAnalysis(
 					results <- reviewResult{path: fr.Path, err: fmt.Errorf("panic: %v", rec)}
 				}
 			}()
+
+			// 文件级 goroutine 也检查取消，避免漏网分析
+			if ctx.Err() != nil {
+				atomic.AddInt32(&atomicDone, 1)
+				results <- reviewResult{path: fr.Path, err: fmt.Errorf("cancelled")}
+				return
+			}
 
 			fullPath := filepath.Join(absPath, fr.Path)
 			codeBytes, err := os.ReadFile(fullPath)
@@ -432,6 +545,8 @@ func (r *Router) runAIAnalysis(
 		rr := <-results
 		if rr.err != nil {
 			aiFilesFailed++
+			// rr.err.Error() 可能是 "cancelled"（来自 ctx 取消），记录但不递增 failed 计数影响后续文件
+			// —— 这里保持简单，把 cancelled 视为失败但不发布额外事件（已经在调度前发了 cancelled 总事件）
 			aiFileErrors[rr.path] = rr.err.Error()
 			continue
 		}
@@ -503,7 +618,9 @@ func (r *Router) runAIAnalysis(
 		}
 	}
 
-	if aiFilesFailed > 0 && aiFilesDone > 0 {
+	if cancelled {
+		aiStatus = "cancelled"
+	} else if aiFilesFailed > 0 && aiFilesDone > 0 {
 		aiStatus = "partial"
 	} else if aiFilesDone == 0 {
 		aiStatus = "unavailable"

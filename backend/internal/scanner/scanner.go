@@ -27,18 +27,17 @@ var SkipDirs = map[string]bool{
 }
 
 // KnownExtensions maps file extensions to language/framework
+// 同时覆盖前端（tsx/jsx/ts/js/vue/css/scss/less/html/json）和主流后端语言
+// （go/python/java/kotlin/rust/ruby/php/c#/scala/swift），否则后端项目扫描永远 0 文件。
 var KnownExtensions = map[string]bool{
-	".tsx":  true,
-	".jsx":  true,
-	".ts":   true,
-	".js":   true,
-	".vue":  true,
-	".css":  true,
-	".scss": true,
-	".less": true,
-	".html": true,
-	".htm":  true,
-	".json": true,
+	// Frontend
+	".tsx": true, ".jsx": true, ".ts": true, ".js": true,
+	".vue": true, ".css": true, ".scss": true, ".less": true,
+	".html": true, ".htm": true, ".json": true,
+	// Backend
+	".go": true, ".py": true, ".java": true, ".kt": true, ".kts": true,
+	".rs": true, ".rb": true, ".php": true, ".cs": true,
+	".scala": true, ".swift": true,
 }
 
 // FileList holds files found during scanning
