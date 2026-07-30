@@ -118,7 +118,7 @@ WriteTimeout: 60 * time.Second  // main.go:90
 - 本地 Windows 脚本明确执行 `go build -o ../dist-backend/qcheck-server.exe .`，因此安装包中存在 `.exe`。
 - Actions 却统一执行 `go build -o ../dist-backend/qcheck-server .`，即使 `GOOS=windows`，显式 `-o` 指定文件名时也不会可靠地替开发者补上 `.exe`。
 - 因此 CI 的 Windows 安装包实际复制的是 `resources/backend/qcheck-server`，而 Electron 运行时查找 `resources/backend/qcheck-server.exe`，两者文件名不一致。
-- Actions 第 89 行“Go 在 Windows 上自动追加 `.exe` 后缀”的注释假设错误；这也解释了为什么本地包正常而 GitHub 包安装后失败。
+- Actions 第 89 行"Go 在 Windows 上自动追加 `.exe` 后缀"的注释假设错误；这也解释了为什么本地包正常而 GitHub 包安装后失败。
 - `electron/main.cjs` 在生产环境 Windows 明确查找 `resources/backend/qcheck-server.exe`，与截图路径完全一致，运行时逻辑正确。
 - `dist-backend/` 被 `.gitignore` 忽略，因此 CI 必须在每次构建中生成名称完全正确的后端文件，不能依赖仓库内已有产物。
 - Go 官方 `cmd/go` 文档确认：Windows `.exe` 自动追加属于默认命名行为；一旦使用 `-o <明确文件名>`，输出会写入指定文件名。因此 Actions 的 `-o ../dist-backend/qcheck-server` 不应依赖自动补后缀。

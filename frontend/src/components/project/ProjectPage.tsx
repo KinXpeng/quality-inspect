@@ -273,7 +273,7 @@ export default function ProjectPage() {
                     打开项目目录
                   </h2>
                   <p className="text-sm text-surface-500 dark:text-surface-400 mb-8 max-w-sm mx-auto leading-relaxed">
-                    调用系统原生目录选择器，自动识别 React / Vue / 小程序等主流框架
+                    调用系统原生目录选择器，自动识别 React / Vue / 小程序 等前端框架，以及 Go / Python / Java 等后端项目
                   </p>
 
                   <button
@@ -421,10 +421,10 @@ export default function ProjectPage() {
               </div>
               <div className="space-y-4">
                 {[
-                  { num: '35+', label: '内置规则' },
-                  { num: '8', label: '检测维度' },
-                  { num: '5', label: '报告格式' },
-                  { num: '3+', label: '支持框架' },
+                  { num: '67+', label: '内置规则' },
+                  { num: '6', label: '检测维度' },
+                  { num: '4', label: '报告格式' },
+                  { num: '15+', label: '支持框架' },
                 ].map(item => (
                   <div key={item.label} className="flex items-center justify-between">
                     <span className="text-sm text-surface-600 dark:text-surface-400">{item.label}</span>
