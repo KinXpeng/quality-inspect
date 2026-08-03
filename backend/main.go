@@ -255,23 +255,15 @@ func userDataDir() (string, error) {
 	return filepath.Join(base, "QualityInspect"), nil
 }
 
-// maybeSeedTemplateDB 若用户数据目录还没有数据库，且存在模板库，则复制一份作为初始库。
+// maybeSeedTemplateDB 若用户数据目录还没有数据库，且 exe 旁存在模板库，则复制一份作为初始库。
 func maybeSeedTemplateDB(dataDir string) {
 	templatePath := filepath.Join(dataDir, "quality-inspect.db.template")
-	// 模板库候选路径依次尝试：
-	//   1. exe 同目录（开发/构建后 dist-backend 场景）
-	//   2. resources/backend/（electron-builder extraResources 打包目标，exe 通常在 resources 的兄弟目录，故上两级）
+	// 从 exe 同目录找模板（electron-builder extraResources 将 dist-backend/ 映射到 resources/backend/，
+	// 因此生产环境下 exe 与模板位于同一目录）
 	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
-		candidates := []string{
-			filepath.Join(exeDir, "quality-inspect.db.template"),
-			filepath.Join(exeDir, "..", "resources", "backend", "quality-inspect.db.template"),
-		}
-		for _, tpl := range candidates {
-			if _, err := os.Stat(tpl); err == nil {
-				templatePath = tpl
-				break
-			}
+		exeTpl := filepath.Join(filepath.Dir(exe), "quality-inspect.db.template")
+		if _, err := os.Stat(exeTpl); err == nil {
+			templatePath = exeTpl
 		}
 	}
 

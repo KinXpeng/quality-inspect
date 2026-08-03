@@ -91,6 +91,7 @@ jobs:
 
       # 显式指定各平台后端文件名：Windows 必须带 .exe，macOS 不带后缀
       - name: Build Go backend (${{ matrix.goarch }})
+        shell: bash
         run: |
           mkdir -p dist-backend
           cd backend
