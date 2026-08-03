@@ -11,12 +11,24 @@ let actualBackendPort = 9527 // 由后端实际启动端口决定（可能因占
 const isDev = process.env.NODE_ENV !== 'production' && !app.isPackaged
 const PREFERRED_BACKEND_PORT = 9527
 
+// 用户数据目录统一为 QualityInspect（与 Go 后端 userDataDir() 保持一致）。
+// 必须在 app 就绪前调用，否则 .backend-port / 数据库路径会指向默认的 "Quality Inspect"。
+app.setPath('userData', path.join(app.getPath('appData'), 'QualityInspect'))
+
 /**
  * 读取后端写入的 .backend-port 文件，获取实际启动的端口。
- * 优先 exe 同目录，找不到就尝试工作目录。
+ * 优先用户数据目录（Program Files 无写权限时的兜底），再尝试 exe 同目录、工作目录。
  */
 function readPortFile() {
 	const candidates = []
+
+	// 用户数据目录（与 Go 后端 userDataDir() 保持一致）——生产模式首选
+	try {
+		candidates.push(path.join(app.getPath('userData'), '.backend-port'))
+	} catch (_) {
+		/* ignore */
+	}
+
 	try {
 		if (process.resourcesPath) {
 			candidates.push(path.join(process.resourcesPath, 'backend', '.backend-port'))

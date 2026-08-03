@@ -26,7 +26,7 @@ jobs:
             backend_binary: qcheck-server.exe
             electron_arch: x64
             artifact_name: quality-inspect-win-x64
-            artifact_pattern: 'dist-electron/*.exe'
+            artifact_pattern: 'dist-electron/release/*.exe'
 
           # macOS x64 (Intel) → 在 ARM64 runner 上交叉编译 DMG
           - os: macos-latest
@@ -36,7 +36,7 @@ jobs:
             backend_binary: qcheck-server
             electron_arch: x64
             artifact_name: quality-inspect-mac-x64
-            artifact_pattern: 'dist-electron/*.dmg'
+            artifact_pattern: 'dist-electron/release/*.dmg'
 
           # macOS arm64 (Apple Silicon M1/M2/M3) → 原生 ARM64 DMG
           - os: macos-latest
@@ -46,7 +46,7 @@ jobs:
             backend_binary: qcheck-server
             electron_arch: arm64
             artifact_name: quality-inspect-mac-arm64
-            artifact_pattern: 'dist-electron/*.dmg'
+            artifact_pattern: 'dist-electron/release/*.dmg'
 
     runs-on: ${{ matrix.os }}
 
@@ -95,6 +95,11 @@ jobs:
           mkdir -p dist-backend
           cd backend
           go build -o ../dist-backend/${{ matrix.backend_binary }} .
+          # 同时复制 SQLite 模板库，随 extraResources 打进 resources/backend/，
+          # 保证生产环境首次运行有预初始化的表结构与默认数据
+          if [ -f quality-inspect.db.template ]; then
+            cp quality-inspect.db.template ../dist-backend/quality-inspect.db.template
+          fi
         env:
           CGO_ENABLED: 0
           GOOS: ${{ matrix.goos }}
@@ -114,8 +119,10 @@ jobs:
 
       # ---- Package with electron-builder ----
       # 显式指定架构，避免 electron-builder 按 runner 默认架构打包
+      # 输出目录必须与本地 build:win 保持一致（dist-electron/release），
+      # 否则 artifact_pattern 和 Verify packaged backend 会找不到产物。
       - name: Package with electron-builder
-        run: npx electron-builder --${{ matrix.platform }} --${{ matrix.electron_arch }} --publish never
+        run: npx electron-builder --${{ matrix.platform }} --${{ matrix.electron_arch }} --publish never -c.directories.output=dist-electron/release
         env:
           # macOS 无 Apple 开发者证书时关闭自动签名，否则 codesign 会失败
           CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -126,7 +133,7 @@ jobs:
       - name: Verify packaged Windows backend
         if: matrix.platform == 'win'
         shell: bash
-        run: test -f "dist-electron/win-unpacked/resources/backend/qcheck-server.exe"
+        run: test -f "dist-electron/release/win-unpacked/resources/backend/qcheck-server.exe"
 
       # ---- Upload artifacts ----
       - name: Upload artifacts
@@ -142,7 +149,7 @@ jobs:
         run: |
           echo "### ${{ matrix.platform }} 构建完成" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-          ls -lh dist-electron/
+          ls -lh dist-electron/release/
           echo '```' >> $GITHUB_STEP_SUMMARY
 
   # ================================================================

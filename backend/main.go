@@ -5,12 +5,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -49,15 +51,26 @@ func findAvailablePort(startPort int) (int, error) {
 }
 
 // writePortFile 把实际使用的端口号写入 .backend-port 文件，供 electron 主进程读取。
-// 写入位置：exe 同目录（生产环境）或当前工作目录（开发环境）。
+// 写入优先级：
+//   1. 用户数据目录（生产模式，Program Files 无写权限时可用）
+//   2. exe 同目录
+//   3. 当前工作目录
+// 用户数据目录优先，确保 Electron 能稳定读到端口。
 func writePortFile(port int) {
 	candidates := []string{}
+	if dataDir, err := userDataDir(); err == nil {
+		candidates = append(candidates, filepath.Join(dataDir, ".backend-port"))
+	}
 	if exe, err := os.Executable(); err == nil {
 		candidates = append(candidates, filepath.Join(filepath.Dir(exe), ".backend-port"))
 	}
 	candidates = append(candidates, filepath.Join(".", ".backend-port"))
 
 	for _, p := range candidates {
+		dir := filepath.Dir(p)
+		if dir != "." {
+			_ = os.MkdirAll(dir, 0o755)
+		}
 		if err := os.WriteFile(p, []byte(fmt.Sprintf("%d", port)), 0644); err == nil {
 			fmt.Printf("  📝 端口文件: %s\n", p)
 			return
@@ -106,9 +119,15 @@ func main() {
 
 	dbPath := filepath.Join(".", "quality-inspect.db")
 	if serveFrontend {
-		// In bundled mode, put db next to the executable
-		if exe, err := os.Executable(); err == nil {
-			dbPath = filepath.Join(filepath.Dir(exe), "quality-inspect.db")
+		// 生产模式：数据库必须放在用户可写目录，而非 exe 旁。
+		// 原因：安装到 Program Files 后 exe 目录无写权限，SQLite 建库/WAL 会失败导致后端崩溃、Electron 白屏。
+		// 优先用用户数据目录（每个平台通用、天然可写）。
+		if dataDir, err := userDataDir(); err == nil {
+			dbPath = filepath.Join(dataDir, "quality-inspect.db")
+			if err := os.MkdirAll(dataDir, 0o755); err == nil {
+				// 建好目录后，把模板库复制过来（如果模板在 exe 旁）
+				maybeSeedTemplateDB(filepath.Dir(dbPath))
+			}
 		}
 	}
 	s, err := store.NewStore(dbPath)
@@ -197,6 +216,87 @@ func main() {
 	}
 
 	fmt.Println("Server stopped gracefully")
+}
+
+// userDataDir 返回适合存放用户数据的目录：
+//   - Windows: %APPDATA%/QualityInspect  （如 C:\Users\<user>\AppData\Roaming\QualityInspect）
+//   - macOS:   ~/Library/Application Support/QualityInspect
+//   - Linux:   ~/.config/QualityInspect
+// 与 Electron app.getPath('userData') 语义一致，保证生产模式下数据库可写。
+func userDataDir() (string, error) {
+	if p := os.Getenv("QUALITY_INSPECT_DATA_DIR"); p != "" {
+		return p, nil
+	}
+
+	var base string
+	switch runtime.GOOS {
+	case "windows":
+		base = os.Getenv("APPDATA")
+		if base == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+			base = filepath.Join(home, "AppData", "Roaming")
+		}
+	case "darwin":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		base = filepath.Join(home, "Library", "Application Support")
+	default: // linux
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		base = filepath.Join(home, ".config")
+	}
+	return filepath.Join(base, "QualityInspect"), nil
+}
+
+// maybeSeedTemplateDB 若用户数据目录还没有数据库，且存在模板库，则复制一份作为初始库。
+func maybeSeedTemplateDB(dataDir string) {
+	templatePath := filepath.Join(dataDir, "quality-inspect.db.template")
+	// 模板库候选路径依次尝试：
+	//   1. exe 同目录（开发/构建后 dist-backend 场景）
+	//   2. resources/backend/（electron-builder extraResources 打包目标，exe 通常在 resources 的兄弟目录，故上两级）
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		candidates := []string{
+			filepath.Join(exeDir, "quality-inspect.db.template"),
+			filepath.Join(exeDir, "..", "resources", "backend", "quality-inspect.db.template"),
+		}
+		for _, tpl := range candidates {
+			if _, err := os.Stat(tpl); err == nil {
+				templatePath = tpl
+				break
+			}
+		}
+	}
+
+	dbPath := filepath.Join(dataDir, "quality-inspect.db")
+	if _, err := os.Stat(dbPath); err == nil {
+		return // 数据库已存在
+	}
+	if _, err := os.Stat(templatePath); err != nil {
+		return // 无模板，由 NewStore 自行创建空库
+	}
+
+	in, err := os.Open(templatePath)
+	if err != nil {
+		return
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dbPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		// 复制失败不致命，NewStore 仍会创建空库
+		_ = os.Remove(dbPath)
+	}
 }
 
 // withStaticServing wraps the API router with static file serving.
