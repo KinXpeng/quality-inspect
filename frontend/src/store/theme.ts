@@ -28,6 +28,56 @@ function readStoredTheme(): 'light' | 'dark' | 'system' {
   return 'system'
 }
 
+/** 后端端口探测范围（与 Go 后端 findAvailablePort 保持一致：9527 ~ 9527+19） */
+const PORT_PROBE_START = 9527
+const PORT_PROBE_RANGE = 20
+
+/** 获取 electronAPI（浏览器环境下为 null） */
+function getElectronAPI(): any {
+  return typeof window !== 'undefined' ? (window as any).electronAPI : null
+}
+
+/** 写入后端端口缓存并刷新 API baseUrl（清理 BASE_URL 缓存） */
+function setBackendPort(port: number) {
+  (window as any).__BACKEND_PORT__ = port
+  api.refreshApiBaseUrl()
+}
+
+/**
+ * 探测后端可用端口：
+ * 1. 优先用 Electron IPC 提供的实际端口（`getBackendPort`）
+ * 2. 若没有 Electron IPC，则按 9527~9546 顺序探测哪个端口能响应 /api/rules/builtin
+ * 返回探测到的端口，失败返回 null。
+ */
+async function probeBackendPort(): Promise<number | null> {
+  const electronAPI = getElectronAPI()
+  if (electronAPI?.getBackendPort) {
+    try {
+      const port = await electronAPI.getBackendPort()
+      if (port && typeof port === 'number' && port > 0 && port < 65536) {
+        return port
+      }
+    } catch (e) {
+      console.warn('[Quality Inspect] Failed to get backend port from electron:', e)
+    }
+  }
+
+  // 兜底：浏览器环境或 IPC 不可用/异常时，按范围探测
+  for (let i = 0; i < PORT_PROBE_RANGE; i++) {
+    const port = PORT_PROBE_START + i
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/rules/builtin`, { signal: AbortSignal.timeout(1500) })
+      if (res.ok) {
+        console.log(`[Quality Inspect] Backend detected on port ${port}`)
+        return port
+      }
+    } catch {
+      /* 该端口无响应，继续探测下一个 */
+    }
+  }
+  return null
+}
+
 /** 主题 / UI 切片接口 */
 export interface ThemeSlice {
   /** 侧边栏是否展开 */
@@ -48,6 +98,8 @@ export interface ThemeSlice {
   backendOnline: boolean
   /** 检测后端连通性；Electron 下还会同步端口并刷新 API baseUrl */
   checkBackend: () => Promise<void>
+  /** 注册后端端口变化监听；端口变化时自动更新缓存并重新检测（仅在 Electron 下有效） */
+  initBackendPortListener: () => () => void
 }
 
 /** 创建主题 / UI 切片 */
@@ -89,18 +141,10 @@ export function createThemeSlice(
     },
     backendOnline: false,
     checkBackend: async () => {
-      // Electron 环境：同步后端端口
-      const electronAPI = (typeof window !== 'undefined' ? (window as any).electronAPI : null)
-      if (electronAPI?.getBackendPort) {
-        try {
-          const port = await electronAPI.getBackendPort()
-          if (port && typeof port === 'number') {
-            (window as any).__BACKEND_PORT__ = port
-            api.refreshApiBaseUrl()
-          }
-        } catch (e) {
-          console.warn('[Quality Inspect] Failed to get backend port from electron:', e)
-        }
+      // 探测后端实际端口（IPC 优先，浏览器按范围兜底）
+      const port = await probeBackendPort()
+      if (port) {
+        setBackendPort(port)
       }
 
       // 通过请求内置规则接口检测后端可达性
@@ -110,6 +154,20 @@ export function createThemeSlice(
       } catch {
         set({ backendOnline: false })
       }
+    },
+    initBackendPortListener: () => {
+      const electronAPI = getElectronAPI()
+      if (!electronAPI?.onBackendPortChanged) return () => {}
+      // 主进程在检测到后端端口变化（如 9527 被占用后 fallback）时推送新端口，
+      // 前端实时同步，避免请求打到旧端口而失败
+      const unsubscribe = electronAPI.onBackendPortChanged((port: number) => {
+        if (port && typeof port === 'number' && port > 0 && port < 65536) {
+          setBackendPort(port)
+          // 端口变化后重新校验后端连通状态
+          _get().checkBackend()
+        }
+      })
+      return unsubscribe
     },
   }
 }

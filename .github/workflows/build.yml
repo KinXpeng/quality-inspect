@@ -120,10 +120,11 @@ jobs:
 
       # ---- Package with electron-builder ----
       # 显式指定架构，避免 electron-builder 按 runner 默认架构打包
-      # 输出目录必须与本地 build:win 保持一致（dist-electron/release），
-      # 否则 artifact_pattern 和 Verify packaged backend 会找不到产物。
+      # 输出目录由 package.json 的 build.directories.output 统一指定，
+      # 命令行不再覆盖，避免 Windows runner 上 PowerShell 解析 electron-builder
+      # "-c.<key>=<value>" CLI 覆盖语法时把 "directories.output=..." 当成配置文件路径
       - name: Package with electron-builder
-        run: npx electron-builder --${{ matrix.platform }} --${{ matrix.electron_arch }} --publish never -c.directories.output=dist-electron/release
+        run: npx electron-builder --${{ matrix.platform }} --${{ matrix.electron_arch }} --publish never
         env:
           # macOS 无 Apple 开发者证书时关闭自动签名，否则 codesign 会失败
           CSC_IDENTITY_AUTO_DISCOVERY: false

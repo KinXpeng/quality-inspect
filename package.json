@@ -14,9 +14,9 @@
     "build": "npm run build:frontend && npm run build:backend",
     "generate:icons": "node scripts/generate-icons.js",
     "prebuild:win": "node scripts/clean-before-build.js",
-    "build:win": "npm run build && npm run generate:icons && npx electron-builder --win -c.directories.output=dist-electron/release",
+    "build:win": "npm run build && npm run generate:icons && npx electron-builder --win",
     "prebuild:mac": "node scripts/clean-before-build.js",
-    "build:mac": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm run build:frontend && npm run build:backend:mac && npm run generate:icons && npx electron-builder --mac -c.directories.output=dist-electron/release",
+    "build:mac": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm run build:frontend && npm run build:backend:mac && npm run generate:icons && npx electron-builder --mac",
     "electron:dev": "concurrently --kill-others-on-fail \"npm run dev:backend\" \"npm run dev:frontend\" \"node scripts/dev-electron.js\"",
     "electron:prod": "npm run build && cross-env NODE_ENV=production npx electron .",
     "preview": "npm run dev"
@@ -34,7 +34,7 @@
     "appId": "com.qcheck.app",
     "productName": "Quality Inspect",
     "directories": {
-      "output": "dist-electron"
+      "output": "dist-electron/release"
     },
     "files": [
       "electron/**/*",

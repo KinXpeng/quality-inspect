@@ -167,6 +167,7 @@ export default function App() {
   const loadMdRules = useStore(s => s.loadMdRules)
   const checkBackend = useStore(s => s.checkBackend)
   const initTheme = useStore(s => s.initTheme)
+  const initBackendPortListener = useStore(s => s.initBackendPortListener)
 
   useEffect(() => {
     initTheme()
@@ -176,6 +177,9 @@ export default function App() {
       loadMdRules()
     }
     init()
+    // 监听后端端口变化（9527 被占用时可能自动切换到其他端口），
+    // 返回的卸载函数用于组件卸载时移除 IPC 监听
+    return initBackendPortListener()
   }, [])
 
   return (
