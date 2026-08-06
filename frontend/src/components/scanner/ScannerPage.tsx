@@ -1012,86 +1012,20 @@ function ScanningView({ projectName }: { projectName: string }) {
   const logs = useStore(s => s.scanLogs)
   const progress = useStore(s => s.scanProgress)
   const appendScanLog = useStore(s => s.appendScanLog)
-  const setScanProgress = useStore(s => s.setScanProgress)
-  const clearScanLogs = useStore(s => s.clearScanLogs)
   const cancelScan = useStore(s => s.cancelScan)
   const logEndRef = useRef<HTMLDivElement>(null)
   const [cancelling, setCancelling] = useState(false)
   const [showCancelConfirm, setShowCancelConfirm] = useState(false)
 
-  // 打开 SSE 流
+  // SSE 流生命周期已由 store 管理（scan() 启动时 startScanLogStream()，
+  // scan/cancelScan 完成时 stopScanLogStream()）。
+  // 这里只需在用户首次进入扫描页面时补一条初始 phase 日志，
+  // 便于 UI 上立即显示"开始扫描"提示，不会重复订阅也不会被卸载打断。
+  // 注意：appendScanLog 已在 store 中防重复裁剪，幂等。
   useEffect(() => {
-    clearScanLogs()
-    appendScanLog('phase', `开始扫描项目：${projectName}`)
-    setScanProgress({ current: 0, total: 0, phase: 'init' })
-
-    const es = new EventSource('/api/scan/progress')
-
-    es.onmessage = (e) => {
-      try {
-        const ev = JSON.parse(e.data)
-        if (ev.type === 'phase') {
-          appendScanLog('phase', ev.message || ev.phase)
-          setScanProgress({ current: ev.current || 0, total: ev.total || 0, phase: ev.phase || '' })
-        } else if (ev.type === 'file') {
-          // Regex 扫描：显示文件 + 发现的问题数
-          const fileName = ev.file ? ev.file.split('/').pop() : ''
-          if (ev.issuesFound > 0) {
-            appendScanLog('warn', `扫描 ${ev.current}/${ev.total}: ${fileName} (发现 ${ev.issuesFound} 个问题)`)
-          } else if (ev.current % Math.max(1, Math.floor(ev.total / 10)) === 0 || ev.current === ev.total) {
-            appendScanLog('info', `扫描 ${ev.current}/${ev.total}: ${fileName}`)
-          }
-          setScanProgress({ current: ev.current, total: ev.total, phase: 'regex' })
-        } else if (ev.type === 'ai-start') {
-          // AI 审查开始
-          appendScanLog('phase', `🤖 ${ev.message || '开始 AI 智能审查'}`)
-          setScanProgress({ current: 0, total: ev.total || 0, phase: 'ai' })
-        } else if (ev.type === 'ai-file') {
-          // 后端 ai-file 事件根据 aiStatus 区分：calling / success / failed
-          // 这是 AI 阶段的主要进度来源，之前前端没匹配导致日志一直停在第一条
-          const fileName = ev.currentFile ? ev.currentFile.split('/').pop() : ''
-          const total = ev.total || 0
-          const current = ev.current || 0
-          if (ev.aiStatus === 'calling') {
-            appendScanLog('info', `🔍 审查中 (${current}/${total}): ${fileName}`)
-          } else if (ev.aiStatus === 'success') {
-            // AI 审查完成需要看是否有违规：
-            // - 若 "N 个违规" 中 N > 0，用 warn 级别（橙色），避免误导用户以为"全绿=没问题"
-            // - 若 0 个违规或消息不含违规计数，用 success 级别（绿色）
-            const violationMatch = /\((\d+)\s*个违规\)/.exec(ev.message || '')
-            const hasIssues = violationMatch && parseInt(violationMatch[1], 10) > 0
-            const level = hasIssues ? 'warn' : 'success'
-            const icon = hasIssues ? '⚠' : '✓'
-            appendScanLog(level, `${icon} 完成 (${current}/${total}): ${fileName} — ${ev.message || ''}`)
-          } else if (ev.aiStatus === 'failed') {
-            appendScanLog('warn', `⚠ 失败 (${current}/${total}): ${fileName} — ${ev.message || ''}`)
-          } else if (ev.aiStatus === 'parsing') {
-            // 预留状态（暂时跟 calling 同处理）
-            appendScanLog('info', `🔍 解析中 (${current}/${total}): ${fileName}`)
-          }
-          setScanProgress({ current, total, phase: 'ai' })
-        } else if (ev.type === 'ai-progress') {
-          // 兼容旧版进度事件
-          appendScanLog('info', ev.message || `AI 审查进度 ${ev.current}/${ev.total}`)
-          setScanProgress({ current: ev.current, total: ev.total, phase: 'ai' })
-        } else if (ev.type === 'cancelled') {
-          // 用户取消事件
-          appendScanLog('warn', `🚫 ${ev.message || '扫描已取消'}`)
-        } else if (ev.type === 'done') {
-          appendScanLog('success', ev.message || '阶段完成')
-        } else if (ev.type === 'complete') {
-          appendScanLog('success', '✓ 扫描全部完成')
-          setScanProgress({ current: 1, total: 1, phase: 'done' })
-        }
-      } catch { /* ignore */ }
-    }
-
-    es.onerror = () => {
-      appendScanLog('warn', '日志流连接异常，将在扫描完成时自动结束')
-    }
-
-    return () => {
-      es.close()
+    // 仅在日志为空时补一条"开始扫描"，避免重复进入页面时刷屏
+    if (logs.length === 0) {
+      appendScanLog('phase', `开始扫描项目：${projectName}`)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

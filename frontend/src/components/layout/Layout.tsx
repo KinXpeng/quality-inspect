@@ -1,4 +1,4 @@
-import { NavLink, useLocation } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -7,7 +7,7 @@ import {
   LayoutDashboard, FolderOpen, ShieldCheck,
   Search, BarChart3, FileText,
   ChevronLeft, Activity, Sun, Moon, Monitor, Settings,
-  Cpu,
+  Cpu, Loader2, X,
 } from 'lucide-react'
 import clsx from 'clsx'
 // 项目 logo —— Vite 会自动处理资源路径（dev: /src/assets/...，build: /assets/logo.[hash].png）
@@ -37,6 +37,120 @@ const NAV_GROUPS = [
     ],
   },
 ]
+
+// ============================================================
+// 全局扫描进行中浮窗 —— 即使切换菜单离开扫描页也持续显示
+// 让用户随时知道后台有扫描任务在跑，并可一键跳转或取消
+// ============================================================
+
+function ScanInProgressBanner() {
+  const navigate = useNavigate()
+  const isScanning = useStore(s => s.isScanning)
+  const progress = useStore(s => s.scanProgress)
+  const logs = useStore(s => s.scanLogs)
+  const project = useStore(s => s.project)
+  const cancelScan = useStore(s => s.cancelScan)
+  const [cancelling, setCancelling] = useState(false)
+
+  const pct = progress && progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0
+  const phaseText =
+    progress?.phase === 'ai' ? 'AI 复核中' :
+    progress?.phase === 'regex' ? '扫描中' :
+    progress?.phase === 'triage' ? 'AI 分诊中' :
+    progress?.phase === 'init' ? '准备中' :
+    '处理中'
+
+  const handleCancel = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (cancelling) return
+    setCancelling(true)
+    try {
+      await cancelScan()
+    } finally {
+      setCancelling(false)
+    }
+  }
+
+  if (!isScanning) return null
+
+  return createPortal(
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-5 right-5 z-50 animate-fade-in-up"
+      style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+    >
+      <div
+        onClick={() => navigate('/scanner')}
+        className="group flex items-center gap-3 pl-3.5 pr-2 py-2.5 rounded-xl cursor-pointer
+          bg-white/95 dark:bg-surface-800/95 backdrop-blur-md
+          border border-brand-200/80 dark:border-brand-500/30
+          shadow-xl shadow-brand-500/10 dark:shadow-black/40
+          hover:shadow-2xl hover:border-brand-300 dark:hover:border-brand-500/50
+          hover:-translate-y-0.5
+          transition-all duration-200 min-w-[280px] max-w-[360px]"
+      >
+        {/* 旋转图标 */}
+        <div className="relative w-9 h-9 flex-shrink-0 rounded-lg bg-brand-50 dark:bg-brand-500/15 flex items-center justify-center">
+          <Loader2 size={16} className="text-brand-600 dark:text-brand-400 animate-spin" />
+          <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-brand-500 animate-pulse" />
+        </div>
+
+        {/* 主体信息 */}
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[13px] font-semibold text-surface-800 dark:text-surface-100 truncate">
+              扫描进行中
+            </span>
+            <span className="text-[10px] font-mono text-brand-600 dark:text-brand-400 tabular-nums">
+              {pct}%
+            </span>
+          </div>
+          <div className="flex items-center gap-1 mt-0.5">
+            <span className="text-[11px] text-surface-500 dark:text-surface-400 truncate">
+              {project?.name ? `${project.name} · ` : ''}{phaseText}
+            </span>
+            <span className="text-[11px] text-surface-400 dark:text-surface-500 tabular-nums">
+              · {logs.length} 条日志
+            </span>
+          </div>
+          {/* 进度条 */}
+          <div className="mt-1.5 h-1 rounded-full bg-surface-100 dark:bg-surface-700 overflow-hidden">
+            <div
+              className={clsx(
+                'h-full transition-all duration-300',
+                progress?.phase === 'ai'
+                  ? 'bg-gradient-to-r from-purple-500 to-purple-600'
+                  : 'bg-gradient-to-r from-brand-500 to-brand-600',
+              )}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* 取消按钮 */}
+        <button
+          type="button"
+          onClick={handleCancel}
+          disabled={cancelling}
+          title="取消扫描"
+          className="flex-shrink-0 w-7 h-7 rounded-md flex items-center justify-center
+            text-surface-400 dark:text-surface-500
+            hover:text-red-600 hover:bg-red-50
+            dark:hover:text-red-400 dark:hover:bg-red-500/10
+            transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {cancelling ? (
+            <Loader2 size={14} className="animate-spin" />
+          ) : (
+            <X size={14} />
+          )}
+        </button>
+      </div>
+    </div>,
+    document.body,
+  )
+}
 
 export default function Layout({ children }: { children: ReactNode }) {
   const sidebarOpen = useStore(s => s.sidebarOpen)
@@ -310,6 +424,9 @@ export default function Layout({ children }: { children: ReactNode }) {
         </span>,
         document.body
       )}
+
+      {/* 全局扫描进行中浮窗 —— 即使切换菜单也持续显示 */}
+      <ScanInProgressBanner />
     </div>
   )
 }

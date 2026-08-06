@@ -124,4 +124,8 @@ export interface AppState {
   setScanProgress: (p: { current: number; total: number; phase: string } | null) => void
   /** 清空扫描日志和进度 */
   clearScanLogs: () => void
+  /** 启动 SSE 日志订阅（由 store.scan/scanAI 调用，组件无需关心） */
+  startScanLogStream: () => void
+  /** 停止 SSE 日志订阅（由 store.cancelScan/扫描完成/出错时调用） */
+  stopScanLogStream: () => void
 }
