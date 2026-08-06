@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 import { useChartTheme } from '../../utils/chartTheme'
-import type { QualityGrade, Severity } from '../../types'
+import type { QualityGrade } from '../../types'
 
 const GRADE_STYLES: Record<QualityGrade, string> = {
   S: 'text-accent-600 dark:text-accent-400 bg-accent-50 dark:bg-accent-900/30 border-accent-200 dark:border-accent-700/30',

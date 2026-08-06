@@ -80,12 +80,7 @@ func safeLanguage(lang string) string {
 	return lang
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
+
 
 func truncate(s string, n int) string {
 	if len(s) <= n {

@@ -76,45 +76,6 @@ func (s *Service) ListModels() ([]string, error) {
 // Triage
 // ============================================================
 
-// BatchTriage sends file summaries to AI in ONE call and returns which files
-// are most likely to have REAL issues.
-func (s *Service) BatchTriage(ctx context.Context, summaries []FileSummaryInput, maxFiles int) ([]TriageFileResult, error) {
-	if len(summaries) == 0 {
-		return nil, nil
-	}
-
-	prompt := buildTriagePrompt(summaries, maxFiles)
-	req := chatRequest{
-		Model: s.config.Model,
-		Messages: []chatMessage{
-			{Role: "system", Content: "You are a code quality triage expert. Output ONLY valid JSON, no markdown wrapping."},
-			{Role: "user", Content: prompt},
-		},
-		MaxTokens: 0,
-	}
-
-	raw, err := s.callAPIWithContext(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-
-	var resp triageResponse
-	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
-		cleaned := extractJSONFromMarkdown(raw)
-		if err2 := json.Unmarshal([]byte(cleaned), &resp); err2 != nil {
-			log.Printf("[AI TRIAGE] parse failed, raw(len=%d): %s", len(raw), truncate(raw, 300))
-			return nil, fmt.Errorf("parse triage response: %w", err)
-		}
-	}
-
-	sort.Slice(resp.Files, func(i, j int) bool {
-		return resp.Files[i].Priority < resp.Files[j].Priority
-	})
-
-	log.Printf("[AI TRIAGE] AI recommended %d files for deep analysis (from %d candidates)", len(resp.Files), len(summaries))
-	return resp.Files, nil
-}
-
 // TriageWithRules sends ALL file paths + ALL rule definitions to AI in ONE call
 // and returns which files are worth deep analysis.
 func (s *Service) TriageWithRules(

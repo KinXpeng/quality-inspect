@@ -322,21 +322,6 @@ func buildForcedRulePrompt(mdContent string, docName string) string {
 // 分诊 prompt
 // ============================================================
 
-// buildTriagePrompt 构建批量分诊 prompt（基于文件摘要）。
-// Deprecated: 新架构使用 buildTriageWithRulesPrompt。
-func buildTriagePrompt(summaries []FileSummaryInput, maxFiles int) string {
-	var buf strings.Builder
-	buf.WriteString("你是代码质量分诊专家。以下文件需要筛选。\n")
-	buf.WriteString(fmt.Sprintf("最多返回 %d 个文件。\n\n", maxFiles))
-	for i, s := range summaries {
-		buf.WriteString(fmt.Sprintf("%d. **%s** — 问题:%d, 规则:%s\n",
-			i+1, s.Path, s.IssuesFound, strings.Join(s.TopRules, ", ")))
-	}
-	buf.WriteString("\n只输出 JSON：\n")
-	buf.WriteString(`{"files":[{"path":"...","priority":1,"reason":"..."},...]}`)
-	return buf.String()
-}
-
 // buildTriageWithRulesPrompt 构建规则感知分诊 prompt（发送全部文件路径+全部规则给 AI）。
 func buildTriageWithRulesPrompt(filePaths []string, rules []models.CheckRule, maxFiles int) string {
 	var buf strings.Builder

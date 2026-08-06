@@ -69,17 +69,6 @@ type triageResponse struct {
 	Files []TriageFileResult `json:"files"`
 }
 
-// FileSummaryInput is the input format for batch triage (mirrors checker.FileSummary
-// but defined here to avoid a circular import).
-type FileSummaryInput struct {
-	Path        string   `json:"path"`
-	IssuesFound int      `json:"issuesFound"`
-	TopRules    []string `json:"topRules"`
-	Errors      int      `json:"errors"`
-	Warnings    int      `json:"warnings"`
-	Info        int      `json:"info"`
-}
-
 // ---- rule optimization types ----
 
 // OptimizeResult carries the extracted rules plus metadata about how they

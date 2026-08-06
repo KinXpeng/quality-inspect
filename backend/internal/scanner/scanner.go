@@ -338,53 +338,7 @@ func DetectProject(projectPath string) (*models.ProjectInfo, error) {
 	return project, nil
 }
 
-// detectBackendMarkers checks for backend project indicator files
-func detectBackendMarkers(projectPath string) bool {
-	backendFiles := []string{
-		"go.mod",             // Go
-		"go.sum",
-		"requirements.txt",   // Python
-		"pyproject.toml",
-		"Pipfile",
-		"setup.py",
-		"pom.xml",            // Java / Maven
-		"build.gradle",       // Java / Gradle
-		"build.gradle.kts",
-		"Cargo.toml",         // Rust
-		"composer.json",      // PHP
-		"Gemfile",            // Ruby
-		"*.csproj",           // .NET
-		"*.sln",
-	}
-	for _, marker := range backendFiles {
-		if strings.Contains(marker, "*") {
-			// Glob pattern: check if any matching file exists
-			matches, _ := filepath.Glob(filepath.Join(projectPath, marker))
-			if len(matches) > 0 {
-				return true
-			}
-		} else {
-			if _, err := os.Stat(filepath.Join(projectPath, marker)); err == nil {
-				return true
-			}
-		}
-	}
-	// Also check for Go/Python/Java files in top-level directories
-	entries, err := os.ReadDir(projectPath)
-	if err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-			name := entry.Name()
-			ext := strings.ToLower(filepath.Ext(name))
-			if ext == ".go" || ext == ".py" || ext == ".java" || ext == ".rs" || ext == ".rb" {
-				return true
-			}
-		}
-	}
-	return false
-}
+
 
 // detectBackendManifest 检查后端 manifest 文件并填充 project.Framework 和 project.BuildTool。
 // 按优先级匹配（Go > Maven > Gradle > Cargo > Composer > Gemfile > Python > .NET > Makefile）。
