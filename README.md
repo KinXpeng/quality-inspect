@@ -241,6 +241,26 @@ npm run build:mac                  # → dist-electron/*.dmg
 
 ## 常见问题
 
+### macOS 打开 DMG 后提示「无法打开」或「已损坏」？
+
+由于未使用 Apple Developer ID 证书签名，从 GitHub Release 下载的 DMG 首次打开会被 macOS Gatekeeper 拦截。请按以下任一方式打开（Windows 无此限制）：
+
+**方式一：右键打开（推荐）**
+
+1. 双击 DMG 挂载，将 `Quality Inspect.app` 拖入 `Applications`
+2. 在 `Applications` 中**右键点击**应用 → 选择「打开」→ 在弹出的对话框中点击「打开」确认
+3. 之后即可正常使用（仅首次需要）
+
+**方式二：终端解除隔离**
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Quality Inspect.app"
+```
+
+执行后双击即可直接打开。
+
+> 说明：应用已做 ad-hoc 签名，不会显示为「已损坏」。彻底免除该提示需要申请 Apple Developer 证书并在 CI 中配置 Developer ID 签名 + notarization。
+
 ### 扫描需要联网吗？
 
 **需要。** 核心扫描流程由 AI 大模型驱动，需要访问 AI 提供商的 API。规则管理、扫描记录查看、报告导出等功能不需要网络。
