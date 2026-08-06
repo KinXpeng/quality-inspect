@@ -197,13 +197,13 @@ export default function ScannerPage() {
   const allRules = useStore(s => s.allRules())
   const builtinRules = useStore(s => s.builtinRules)
   const customRules = useStore(s => s.customRules)
+  const ruleDocuments = useStore(s => s.ruleDocuments)
   const profiles = useStore(s => s.profiles)
   const loadProfiles = useStore(s => s.loadProfiles)
   const isScanning = useStore(s => s.isScanning)
   const scanResult = useStore(s => s.scanResult)
   const scanError = useStore(s => s.scanError)
   const scan = useStore(s => s.scan)
-  const scanAI = useStore(s => s.scanAI)
   const clearScanError = useStore(s => s.clearScanError)
   const setScanError = useStore(s => s.setScanError)
   const loadQualityReport = useStore(s => s.loadQualityReport)
@@ -221,7 +221,7 @@ export default function ScannerPage() {
   // Project type for filtering applicable rules
   const projectType = project?.projectType ?? 'unknown'
 
-  // Preselect all enabled rules matching current project type on mount
+  // Preselect all enabled rules matching current project type
   useEffect(() => {
     if (!project || builtinRules.length === 0) return
     const matchingIds = new Set(
@@ -231,7 +231,7 @@ export default function ScannerPage() {
     )
     setSelectedRuleIds(matchingIds)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectType, builtinRules.length, customRules.length])
+  }, [projectType, builtinRules, customRules])
 
   // Filtered rules based on chip + project type
   const filteredRules = useMemo(() => {
@@ -816,23 +816,22 @@ export default function ScannerPage() {
 
       {/* 自定义规则组 —— 按文档分组，可整组选择 */}
       {(() => {
-        const documents = useStore.getState().ruleDocuments
         const customIds = new Set(selectedRuleIds)
-        if (documents.length === 0) return null
+        if (ruleDocuments.length === 0) return null
         return (
           <div className="card overflow-hidden">
             <div className="flex items-center justify-between px-4 py-3 bg-purple-50/40 dark:bg-purple-500/[0.05] border-b border-surface-100 dark:border-surface-800">
               <div className="flex items-center gap-2">
                 <FileCode size={15} className="text-purple-600 dark:text-purple-400" />
                 <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">
-                  自定义规则组 ({documents.length})
+                  自定义规则组 ({ruleDocuments.length})
                 </h3>
               </div>
               <span className="text-[11px] text-surface-400 dark:text-surface-500">
                 可整组或按条选择
               </span>
             </div>
-            {documents.map((doc, idx) => {
+            {ruleDocuments.map((doc, idx) => {
               const docRuleIds = new Set(doc.rules.map(r => r.id))
               const pickedCount = doc.rules.filter(r => selectedRuleIds.has(r.id)).length
               const allPicked = doc.rules.length > 0 && doc.rules.every(r => selectedRuleIds.has(r.id))
@@ -1021,14 +1020,13 @@ function ScanningView({ projectName }: { projectName: string }) {
   // scan/cancelScan 完成时 stopScanLogStream()）。
   // 这里只需在用户首次进入扫描页面时补一条初始 phase 日志，
   // 便于 UI 上立即显示"开始扫描"提示，不会重复订阅也不会被卸载打断。
-  // 注意：appendScanLog 已在 store 中防重复裁剪，幂等。
   useEffect(() => {
     // 仅在日志为空时补一条"开始扫描"，避免重复进入页面时刷屏
     if (logs.length === 0) {
       appendScanLog('phase', `开始扫描项目：${projectName}`)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [logs.length])
 
   // 自动滚动到底部
   useEffect(() => {

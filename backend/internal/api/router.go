@@ -33,6 +33,7 @@ type Router struct {
 	progressBus *ProgressBus
 	activeScans map[string]*scanHandle
 	scansMu     sync.Mutex
+	production  bool // true when serving frontend (same-origin, no open CORS needed)
 }
 
 // NewRouter creates a new API router backed by SQLite store.
@@ -132,6 +133,10 @@ func (r *Router) setupRoutes() {
 	r.mux.HandleFunc("/api/db/reset", r.handleDBReset)
 }
 
+// SetProduction configures the router for production (same-origin) mode.
+// In production, CORS is restricted to localhost only; in dev mode, it allows all origins.
+func (r *Router) SetProduction(v bool) { r.production = v }
+
 // ServeHTTP with panic recovery and CORS
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	defer func() {
@@ -141,8 +146,16 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	}()
 
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	// CORS: in production (serve mode) restrict to localhost; in dev allow all for convenience.
+	if r.production {
+		origin := req.Header.Get("Origin")
+		if origin == "" || strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "http://localhost") {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		}
+	} else {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	}
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
 	w.Header().Set("Access-Control-Max-Age", "86400")
 

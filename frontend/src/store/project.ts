@@ -19,12 +19,12 @@ export function createProjectSlice(
     project: null,
     setProject: (project) => {
       const prev = get().project
-      // 切换到不同项目：清空上次扫描和结果
+      // 切换到不同项目：清空上次扫描和结果，也清空历史（历史是旧项目的）
       if (project && (!prev || prev.path !== project.path)) {
-        set({ project, scanResult: null, qualityReport: null, improvements: [], selectedIssue: null })
+        set({ project, scanResult: null, qualityReport: null, improvements: [], selectedIssue: null, history: [] })
         return
       }
-      // 清空项目：同时清空历史
+      // 清空项目：同时清空所有相关数据
       if (project === null) {
         set({ project: null, scanResult: null, qualityReport: null, improvements: [], selectedIssue: null, history: [] })
         return

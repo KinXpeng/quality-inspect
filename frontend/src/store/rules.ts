@@ -98,6 +98,11 @@ export function createRulesSlice(
 
       const newEnabled = !rule.enabled
 
+      // Snapshot the current enabled state before optimistic update,
+      // so rollback uses the correct original value even if the user
+      // rapidly toggles the same rule again before the API responds.
+      const originalEnabled = rule.enabled
+
       // Optimistic local update
       const update = (rules: CheckRule[]) =>
         rules.map(r => r.id === ruleId ? { ...r, enabled: newEnabled } : r)
@@ -109,8 +114,10 @@ export function createRulesSlice(
       // Persist to backend (fire-and-forget, rollback on failure)
       api.updateRule({ id: ruleId, enabled: newEnabled }).catch(err => {
         console.error('[Quality Inspect] Failed to save rule toggle:', err)
+        // Rollback to the snapshot value, not !newEnabled (which would be wrong
+        // if the user toggled again in the meantime)
         const rollback = (rules: CheckRule[]) =>
-          rules.map(r => r.id === ruleId ? { ...r, enabled: !newEnabled } : r)
+          rules.map(r => r.id === ruleId ? { ...r, enabled: originalEnabled } : r)
         set({
           builtinRules: rollback(get().builtinRules),
           customRules: rollback(get().customRules),

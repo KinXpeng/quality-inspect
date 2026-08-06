@@ -88,6 +88,7 @@ function handleProgressEvent(
 // ============================================================
 let sseSource: EventSource | null = null
 let sseCloseTimer: ReturnType<typeof setTimeout> | null = null
+let sseSafetyTimer: ReturnType<typeof setTimeout> | null = null
 
 /**
  * 启动 SSE 日志订阅。
@@ -112,6 +113,10 @@ function startScanLogStream(
     clearTimeout(sseCloseTimer)
     sseCloseTimer = null
   }
+  if (sseSafetyTimer) {
+    clearTimeout(sseSafetyTimer)
+    sseSafetyTimer = null
+  }
   // 启动前清空旧日志，避免显示上一次扫描残留
   clearScanLogs()
   try {
@@ -133,6 +138,15 @@ function startScanLogStream(
       appendScanLog('warn', '日志流连接异常，将在扫描完成时自动结束')
     }
     sseSource = es
+
+    // Safety timeout: if the backend crashes and never sends a "complete" event,
+    // close the SSE connection after 10 minutes to prevent a permanent leak.
+    sseSafetyTimer = setTimeout(() => {
+      if (sseSource === es) {
+        appendScanLog('warn', '日志流长时间无响应，已自动关闭')
+        stopScanLogStream()
+      }
+    }, 10 * 60 * 1000)
   } catch (err) {
     // 浏览器不支持 EventSource（极少见）—— 静默失败，扫描仍可完成
     console.error('[Quality Inspect] Failed to open SSE stream:', err)
@@ -153,6 +167,10 @@ function stopScanLogStream() {
   if (sseCloseTimer) {
     clearTimeout(sseCloseTimer)
     sseCloseTimer = null
+  }
+  if (sseSafetyTimer) {
+    clearTimeout(sseSafetyTimer)
+    sseSafetyTimer = null
   }
   if (sseSource) {
     try { sseSource.close() } catch { /* ignore */ }

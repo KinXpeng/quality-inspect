@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -204,8 +205,24 @@ func (r *Router) handleFsCwd(w http.ResponseWriter, req *http.Request) {
 func (r *Router) handleFsRoots(w http.ResponseWriter, req *http.Request) {
 	if req.Method != "GET" { writeError(w, http.StatusMethodNotAllowed, "Method not allowed"); return }
 	roots := make([]FsEntry, 0)
-	for _, drive := range "CDEFGHIJKLMNOPQRSTUVWXYZ" {
-		dp := string(drive) + ":\\"; if _, err := os.Stat(dp); err == nil { roots = append(roots, FsEntry{Name: string(drive) + ":", Path: dp, IsDir: true}) }
+	if runtime.GOOS == "windows" {
+		for _, drive := range "CDEFGHIJKLMNOPQRSTUVWXYZ" {
+			dp := string(drive) + ":\\"
+			if _, err := os.Stat(dp); err == nil {
+				roots = append(roots, FsEntry{Name: string(drive) + ":", Path: dp, IsDir: true})
+			}
+		}
+	} else {
+		// Linux/macOS: show root and common mount points
+		roots = append(roots, FsEntry{Name: "/", Path: "/", IsDir: true})
+		if home, err := os.UserHomeDir(); err == nil {
+			roots = append(roots, FsEntry{Name: "Home", Path: home, IsDir: true})
+		}
+		for _, mp := range []string{"/home", "/Volumes", "/mnt", "/media"} {
+			if info, err := os.Stat(mp); err == nil && info.IsDir() {
+				roots = append(roots, FsEntry{Name: mp, Path: mp, IsDir: true})
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"roots": roots})
 }
@@ -220,8 +237,15 @@ func (r *Router) handleFsCommonPaths(w http.ResponseWriter, req *http.Request) {
 			sp := filepath.Join(home, sub); if info, err := os.Stat(sp); err == nil && info.IsDir() { common = append(common, FsEntry{Name: sub, Path: sp, IsDir: true}) }
 		}
 	}
-	for _, dir := range []string{"D:\\Projects", "D:\\Code", "D:\\Workspace", "D:\\Downloads"} {
-		if info, err := os.Stat(dir); err == nil && info.IsDir() { common = append(common, FsEntry{Name: filepath.Base(dir), Path: dir, IsDir: true}) }
+	// Platform-specific common paths
+	if runtime.GOOS == "windows" {
+		for _, dir := range []string{"D:\\Projects", "D:\\Code", "D:\\Workspace", "D:\\Downloads"} {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() { common = append(common, FsEntry{Name: filepath.Base(dir), Path: dir, IsDir: true}) }
+		}
+	} else {
+		for _, dir := range []string{"/opt", "/var/www", "/srv"} {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() { common = append(common, FsEntry{Name: filepath.Base(dir), Path: dir, IsDir: true}) }
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"common": common})
 }
@@ -234,8 +258,14 @@ func (r *Router) handleFsLocate(w http.ResponseWriter, req *http.Request) {
 	if home, err := os.UserHomeDir(); err == nil {
 		for _, sub := range []string{"Downloads", "Desktop", "Documents", "projects", "Projects", "code"} { candidates = append(candidates, filepath.Join(home, sub)) }
 	}
-	for _, drive := range []string{"C:", "D:", "E:"} {
-		for _, sub := range []string{"Downloads", "Projects", "Code", "Workspace"} { candidates = append(candidates, drive+"\\"+sub) }
+	if runtime.GOOS == "windows" {
+		for _, drive := range []string{"C:", "D:", "E:"} {
+			for _, sub := range []string{"Downloads", "Projects", "Code", "Workspace"} { candidates = append(candidates, drive+"\\"+sub) }
+		}
+	} else {
+		for _, dir := range []string{"/opt", "/var/www", "/srv"} {
+			candidates = append(candidates, dir)
+		}
 	}
 	for _, candidate := range candidates {
 		entries, err := os.ReadDir(candidate); if err != nil { continue }

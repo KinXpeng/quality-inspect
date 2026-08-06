@@ -141,7 +141,19 @@ function startBackend() {
 function stopBackend() {
 	if (backendProcess) {
 		console.log('[Quality Inspect] Stopping backend...')
-		backendProcess.kill()
+		const pid = backendProcess.pid
+		// On Windows, child_process.kill() may not terminate the process tree.
+		// Use taskkill /f /t /pid to ensure the backend and its children are stopped.
+		if (process.platform === 'win32' && pid) {
+			try {
+				require('child_process').execSync(`taskkill /f /t /pid ${pid}`, { stdio: 'ignore' })
+			} catch (_) {
+				// taskkill may fail if the process already exited — fall through to kill()
+				try { backendProcess.kill('SIGKILL') } catch (_) { /* ignore */ }
+			}
+		} else {
+			try { backendProcess.kill('SIGTERM') } catch (_) { /* ignore */ }
+		}
 		backendProcess = null
 	}
 }
@@ -150,33 +162,39 @@ function stopBackend() {
 function waitForBackend(maxAttempts = 60) {
 	return new Promise((resolve, reject) => {
 		let attempts = 0
+		let settled = false // prevent double-resolve after req.destroy() triggers error callback
 		const check = () => {
+			if (settled) return
 			attempts++
 			// 每次都从端口文件读取最新端口（后端可能因占用而切换）
 			const port = readPortFile() || actualBackendPort
 			actualBackendPort = port
 			const req = http.get(`http://127.0.0.1:${port}/api/rules/builtin`, res => {
 				if (res.statusCode === 200) {
+					settled = true
 					console.log(`[QCheck] Backend is ready on port ${port}`)
 					resolve()
 				} else if (attempts < maxAttempts) {
 					setTimeout(check, 500)
 				} else {
+					settled = true
 					reject(new Error(`Backend responded with ${res.statusCode}`))
 				}
 			})
 			req.on('error', () => {
+				if (settled) return
 				if (attempts < maxAttempts) {
 					setTimeout(check, 500)
 				} else {
+					settled = true
 					reject(new Error('Backend did not become ready in time'))
 				}
 			})
 			req.setTimeout(2000, () => {
 				req.destroy()
-				if (attempts < maxAttempts) {
-					setTimeout(check, 500)
-				}
+				// Note: req.destroy() will trigger the 'error' handler above,
+				// which will schedule the next check() or reject.
+				// The 'settled' flag prevents double resolution.
 			})
 		}
 		check()

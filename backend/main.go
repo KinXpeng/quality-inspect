@@ -139,7 +139,11 @@ func main() {
 
 	router := api.NewRouter(s)
 
-	// 生产模式：serve 前端静态文件
+	// 生产模式：serve 前端静态文件，限制 CORS 为 localhost only
+	if serveFrontend {
+		router.SetProduction(true)
+	}
+
 	var handler http.Handler = router
 	if serveFrontend {
 		absDir, _ := filepath.Abs(frontendDir)

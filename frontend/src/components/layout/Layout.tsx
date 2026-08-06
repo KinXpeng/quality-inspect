@@ -405,21 +405,21 @@ export default function Layout({ children }: { children: ReactNode }) {
       </main>
 
       {/* 收起态 hover tooltip —— 通过 portal 渲染到 body，避免被 aside 的 overflow-hidden 裁剪 */}
-      {createPortal(
+      {tooltip && createPortal(
         <span
           role="tooltip"
           style={{
             position: 'fixed',
-            left: tooltip?.x ?? 0,
-            top: tooltip?.y ?? 0,
-            transform: `translateY(-50%) translateX(${tooltip?.visible ? '0' : '-4px'})`,
+            left: tooltip.x,
+            top: tooltip.y,
+            transform: `translateY(-50%) translateX(${tooltip.visible ? '0' : '-4px'})`,
             pointerEvents: 'none',
-            opacity: tooltip?.visible ? 1 : 0,
+            opacity: tooltip.visible ? 1 : 0,
             transition: 'opacity 150ms ease-out, transform 150ms ease-out',
           }}
           className="z-[9999] px-2.5 py-1.5 rounded-md bg-surface-900 dark:bg-surface-100 text-white dark:text-surface-900 text-xs font-medium whitespace-nowrap shadow-lg ring-1 ring-black/5 dark:ring-white/10"
         >
-          {tooltip?.label}
+          {tooltip.label}
           <span className="absolute right-full top-1/2 -translate-y-1/2 border-y-[5px] border-r-[5px] border-y-transparent border-r-surface-900 dark:border-r-surface-100" />
         </span>,
         document.body
