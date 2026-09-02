@@ -50,12 +50,12 @@ func findAvailablePort(startPort int) (int, error) {
 	return 0, fmt.Errorf("在 %d-%d 范围内未找到可用端口", startPort, startPort+portProbeRange-1)
 }
 
-// writePortFile 把实际使用的端口号写入 .backend-port 文件，供 electron 主进程读取。
+// writePortFile 把实际使用的端口号写入 .backend-port 文件，供桌面壳读取。
 // 写入优先级：
 //   1. 用户数据目录（生产模式，Program Files 无写权限时可用）
 //   2. exe 同目录
 //   3. 当前工作目录
-// 用户数据目录优先，确保 Electron 能稳定读到端口。
+// 用户数据目录优先，确保桌面壳能稳定读到端口。
 func writePortFile(port int) {
 	candidates := []string{}
 	if dataDir, err := userDataDir(); err == nil {
@@ -103,7 +103,7 @@ func main() {
 		candidates := []string{
 			filepath.Join("frontend", "dist"),
 			filepath.Join("..", "frontend", "dist"),
-			filepath.Join("resources", "app", "frontend", "dist"), // Electron packaged
+			filepath.Join("resources", "app", "frontend", "dist"), // packaged
 		}
 		for _, dir := range candidates {
 			if info, err := os.Stat(filepath.Join(dir, "index.html")); err == nil && !info.IsDir() {
@@ -120,7 +120,7 @@ func main() {
 	dbPath := filepath.Join(".", "quality-inspect.db")
 	if serveFrontend {
 		// 生产模式：数据库必须放在用户可写目录，而非 exe 旁。
-		// 原因：安装到 Program Files 后 exe 目录无写权限，SQLite 建库/WAL 会失败导致后端崩溃、Electron 白屏。
+		// 原因：安装到 Program Files 后 exe 目录无写权限，SQLite 建库/WAL 会失败导致后端崩溃、前端白屏。
 		// 优先用用户数据目录（每个平台通用、天然可写）。
 		if dataDir, err := userDataDir(); err == nil {
 			dbPath = filepath.Join(dataDir, "quality-inspect.db")
@@ -160,7 +160,7 @@ func main() {
 		fmt.Printf("  ✅ 已自动切换到可用端口: %d (原 %d 被占用)\n", actualPort, port)
 	}
 
-	// 把实际端口写入文件，供 electron / 前端发现
+	// 把实际端口写入文件，供桌面壳 / 前端发现
 	writePortFile(actualPort)
 
 	server := &http.Server{
@@ -226,7 +226,7 @@ func main() {
 //   - Windows: %APPDATA%/QualityInspect  （如 C:\Users\<user>\AppData\Roaming\QualityInspect）
 //   - macOS:   ~/Library/Application Support/QualityInspect
 //   - Linux:   ~/.config/QualityInspect
-// 与 Electron app.getPath('userData') 语义一致，保证生产模式下数据库可写。
+// 与桌面应用 userData 目录语义一致，保证生产模式下数据库可写。
 func userDataDir() (string, error) {
 	if p := os.Getenv("QUALITY_INSPECT_DATA_DIR"); p != "" {
 		return p, nil
@@ -262,7 +262,7 @@ func userDataDir() (string, error) {
 // maybeSeedTemplateDB 若用户数据目录还没有数据库，且 exe 旁存在模板库，则复制一份作为初始库。
 func maybeSeedTemplateDB(dataDir string) {
 	templatePath := filepath.Join(dataDir, "quality-inspect.db.template")
-	// 从 exe 同目录找模板（electron-builder extraResources 将 dist-backend/ 映射到 resources/backend/，
+	// 从 exe 同目录找模板（打包时将 dist-backend/ 的资源放在 exe 旁，
 	// 因此生产环境下 exe 与模板位于同一目录）
 	if exe, err := os.Executable(); err == nil {
 		exeTpl := filepath.Join(filepath.Dir(exe), "quality-inspect.db.template")

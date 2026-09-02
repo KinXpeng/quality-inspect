@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 import type { ProjectInfo, QualityGrade } from '../../types'
+import { getDesktopAPI } from '../../types/desktop'
 
 /* ============================================================
    Constants
@@ -187,9 +188,10 @@ export default function ProjectPage() {
   // --- actions ---
   const handleSelectLocalProject = async () => {
     setError(''); setSuccessMsg('')
-    if (window.electronAPI) {
+    const desktop = getDesktopAPI()
+    if (desktop?.selectDirectory) {
       try {
-        const dirPath = await window.electronAPI.selectDirectory()
+        const dirPath = await desktop.selectDirectory()
         if (dirPath) { setPathInput(dirPath); await doDetect(dirPath) }
       } catch { /* cancelled */ }
     }
@@ -229,7 +231,7 @@ export default function ProjectPage() {
 
   // --- derived ---
   const breadcrumb = pathToSegments(browserPath)
-  const isElectron = typeof window !== 'undefined' && !!window.electronAPI
+  const isDesktop = !!getDesktopAPI()
 
   const statValues: Record<string, string | number> = project ? {
     framework: FRAMEWORK_LABELS[project.framework] || project.framework,
@@ -263,8 +265,8 @@ export default function ProjectPage() {
           <div className="lg:col-span-3 space-y-6">
             {/* 选择器卡片 */}
             <div className="card p-8">
-              {isElectron ? (
-                /* --- Electron: 大按钮 + 步骤引导 --- */
+              {isDesktop ? (
+                /* --- 桌面端: 大按钮 + 步骤引导 --- */
                 <div className="text-center py-4">
                   <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-gradient-to-br from-brand-50 to-brand-100 dark:from-brand-500/10 dark:to-brand-500/5 border border-brand-200/60 dark:border-brand-500/20 mb-6">
                     <FolderOpen size={36} className="text-brand-600 dark:text-brand-400" />

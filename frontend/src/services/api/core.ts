@@ -4,11 +4,11 @@
 /**
  * 动态计算 API base URL：
  * - 开发环境（vite dev server）：相对路径 /api，由 vite proxy 转发到 9527
- * - Electron 生产环境：从 electronAPI 读取后端实际端口（可能因 9527 被占用而变化）
+ * - 桌面生产环境：从桌面 API 读取后端实际端口（可能因 9527 被占用而变化）
  */
 function getBaseUrl(): string {
-  const inElectron = typeof window !== 'undefined' && (window as any).electronAPI?.getBackendPort
-  if (inElectron) {
+  const desktopApi = typeof window !== 'undefined' && (window as any).__TAURI__?.core?.invoke
+  if (desktopApi) {
     const cached = (window as any).__BACKEND_PORT__
     if (cached && typeof cached === 'number') {
       return `http://127.0.0.1:${cached}/api`
@@ -28,7 +28,7 @@ export function BASE_URL(): string {
   return cachedBaseUrl
 }
 
-/** 清除缓存的 baseUrl，Electron 下端口变化后需调用以重新探测 */
+/** 清除缓存的 baseUrl，后端端口变化后需调用以重新探测 */
 export function refreshApiBaseUrl() {
   cachedBaseUrl = null
 }

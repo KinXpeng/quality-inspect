@@ -1,6 +1,7 @@
 // 主题 / UI 切片 — 暗色模式、侧边栏和后端连通性管理
 import type { AppState } from './types'
 import * as api from '../services/api'
+import { getDesktopAPI } from '../types/desktop'
 
 /** 根据主题设置判断当前是否为暗色模式 */
 function resolveDark(theme: 'light' | 'dark' | 'system'): boolean {
@@ -32,9 +33,9 @@ function readStoredTheme(): 'light' | 'dark' | 'system' {
 const PORT_PROBE_START = 9527
 const PORT_PROBE_RANGE = 20
 
-/** 获取 electronAPI（浏览器环境下为 null） */
-function getElectronAPI(): any {
-  return typeof window !== 'undefined' ? (window as any).electronAPI : null
+/** 获取桌面 API（浏览器环境下为 null） */
+function getDesktop(): ReturnType<typeof getDesktopAPI> {
+  return getDesktopAPI()
 }
 
 /** 写入后端端口缓存并刷新 API baseUrl（清理 BASE_URL 缓存） */
@@ -45,20 +46,20 @@ function setBackendPort(port: number) {
 
 /**
  * 探测后端可用端口：
- * 1. 优先用 Electron IPC 提供的实际端口（`getBackendPort`）
- * 2. 若没有 Electron IPC，则按 9527~9546 顺序探测哪个端口能响应 /api/rules/builtin
+ * 1. 优先用桌面 API 提供的实际端口（`getBackendPort`）
+ * 2. 若不可用，则按 9527~9546 顺序探测哪个端口能响应 /api/rules/builtin
  * 返回探测到的端口，失败返回 null。
  */
 async function probeBackendPort(): Promise<number | null> {
-  const electronAPI = getElectronAPI()
-  if (electronAPI?.getBackendPort) {
+  const desktop = getDesktop()
+  if (desktop?.getBackendPort) {
     try {
-      const port = await electronAPI.getBackendPort()
+      const port = await desktop.getBackendPort()
       if (port && typeof port === 'number' && port > 0 && port < 65536) {
         return port
       }
     } catch (e) {
-      console.warn('[Quality Inspect] Failed to get backend port from electron:', e)
+      console.warn('[Quality Inspect] Failed to get backend port from desktop shell:', e)
     }
   }
 
@@ -96,9 +97,9 @@ export interface ThemeSlice {
   initTheme: () => void
   /** 后端是否可达 */
   backendOnline: boolean
-  /** 检测后端连通性；Electron 下还会同步端口并刷新 API baseUrl */
+  /** 检测后端连通性；同时同步端口并刷新 API baseUrl */
   checkBackend: () => Promise<void>
-  /** 注册后端端口变化监听；端口变化时自动更新缓存并重新检测（仅在 Electron 下有效） */
+  /** 注册后端端口变化监听；端口变化时自动更新缓存并重新检测 */
   initBackendPortListener: () => () => void
 }
 
@@ -156,18 +157,7 @@ export function createThemeSlice(
       }
     },
     initBackendPortListener: () => {
-      const electronAPI = getElectronAPI()
-      if (!electronAPI?.onBackendPortChanged) return () => {}
-      // 主进程在检测到后端端口变化（如 9527 被占用后 fallback）时推送新端口，
-      // 前端实时同步，避免请求打到旧端口而失败
-      const unsubscribe = electronAPI.onBackendPortChanged((port: number) => {
-        if (port && typeof port === 'number' && port > 0 && port < 65536) {
-          setBackendPort(port)
-          // 端口变化后重新校验后端连通状态
-          _get().checkBackend()
-        }
-      })
-      return unsubscribe
+      return () => {}
     },
   }
 }

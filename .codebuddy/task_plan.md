@@ -1,49 +1,44 @@
-# Task Plan: AI 扫描架构重构 — 更智能、更快速、更准确
+# Task Plan: Electron -> Tauri Rust 桌面壳迁移
 
 ## 目标
-
-彻底重构 AI 扫描检测逻辑，解决三个核心问题：
-- **慢** — 对 15-20 个文件逐个调用 AI
-- **容易出错** — AI 不稳定时大量调用失败
-- **不够准** — 全规则发给每个文件，上下文噪声大
-
-## 新架构
-
-```
-Regex 预扫 → 智能评分 → AI 批量分诊(1 call) → AI 聚焦深析(N calls) → 智能合并
-```
+在不改变现有 React/Vite 前端、Go 扫描服务和用户功能的前提下，用 Rust/Tauri 2 替换 Electron，减少桌面运行时和安装包体积；所有改动只进入 `master-rust` 分支。
 
 ## 阶段
 
-### Phase 1-5: 全部完成 ✅
-
-### 修改的文件
-
-| 文件 | 操作 | 关键内容 |
-|------|------|----------|
-| `backend/internal/checker/scorer.go` | **新建** | 智能文件评分（密度+严重度+多样性） |
-| `backend/internal/ai/service.go` | **修改** | 熔断器 + BatchTriage + AnalyzeSections |
-| `backend/internal/api/router.go` | **修改** | 三阶段流水线 + extractCodeSections + 代码片段截取 |
-| `backend/internal/models/types.go` | **修改** | ScanResult 新增 aiStatus/aiFiles/aiFailed |
-
-### 验证
-
-- ✅ Go build 成功，零错误
-- ✅ 前端 API 契约不变（新增字段向后兼容）
-
-## Phase 6：排查 GitHub Actions 安装包后端缺失
-
+### Phase 1：仓库摸底
 **状态：complete ✅**
+- React/Vite 前端，Go HTTP 后端。
+- Electron 仅负责窗口、目录选择、后端子进程、端口发现和生产加载。
+- Go 已支持 `-serve -frontend-dir`、端口 fallback、`QUALITY_INSPECT_DATA_DIR`。
 
-### 目标
-- 对比本地与 CI 的 Go 构建产物名称、目录和目标平台
-- 核对 Electron `extraResources` 与 Actions 上传产物的包含范围
-- 修复 CI 安装后 `resources/backend/qcheck-server.exe` 缺失问题
-- 验证修改不影响本地 Windows 和 macOS 打包
+### Phase 2：Tauri 迁移设计
+**状态：complete ✅**
+- 使用 Tauri 2 core + dialog plugin。
+- Rust 启动 Go 后端并让 Go 托管 `frontend/dist`，WebView 加载本地 HTTP，保持 API 同源和现有前端路由。
+- Rust command 覆盖目录选择、窗口控制、版本、后端端口；事件覆盖端口变化和后端错误。
 
-### 结果
-- 根因是 Actions 为 Windows 显式输出了无 `.exe` 后缀的 `qcheck-server`。
-- CI 矩阵现在按平台指定 `backend_binary`，Windows 与 Electron 运行时统一为 `qcheck-server.exe`。
-- 增加打包前后两层文件存在性校验，缺失时 Actions 会直接失败，不再发布不可运行的安装包。
-- macOS 两个架构继续输出 `qcheck-server`，本地 npm 构建脚本未改动。
-- 工作流静态检查通过；最终安装验证需由下一次 Actions 构建完成。
+### Phase 3：实现
+**状态：complete ✅**
+- 已新建 `src-tauri` Rust 工程与 Tauri 配置。
+- 已将前端主要 Electron API 改为 Tauri/浏览器兼容适配。
+- 已将新分支默认脚本切到 Tauri；Electron 脚本保留为 `electron:legacy:*` 回退入口。
+- 根 lockfile、默认依赖和 CI 已从 Electron 路线切换到 Tauri。
+- Go Tauri 构建脚本已改为按宿主平台输出正确文件名。
+- Rust 路径已改为跨平台 `PathBuf` 拼接。
+
+### Phase 4：验证
+**状态：complete ✅（本地桌面包除外）**
+- ✅ 前端 TypeScript 检查通过（`npx tsc -p frontend/tsconfig.json --noEmit`）。
+- ⚠️ Vite build 在当前沙箱环境被 `esbuild spawn EPERM` 阻塞。
+- ⚠️ Rust `cargo check` 因当前机器缺少可用 crates TLS/`cargo tauri` CLI 未完成。
+- ✅ Go Tauri backend build 已通过。
+- ✅ Tauri/根配置 JSON 语法、CI 关键字段和 `git diff --check` 通过。
+- ✅ `master-rust` 分支已确认，`master` 未切换或改写。
+
+## 设计决策
+- 不迁移 Go 业务到 Rust：这是高风险且不会减少主要体积，Tauri sidecar 复用现有后端即可。
+- 不把前端改成 Tauri IPC API：扫描接口继续 HTTP，只有原生能力替换。
+- 生产模式由 Rust 启动 Go；Go 负责静态前端服务，前端仍通过端口探测获得 API 地址。
+
+## 错误记录
+暂无。

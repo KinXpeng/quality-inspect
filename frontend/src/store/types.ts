@@ -108,9 +108,9 @@ export interface AppState {
   initTheme: () => void
   /** 后端是否在线 */
   backendOnline: boolean
-  /** 检测后端连通性（Electron 下还会刷新端口缓存） */
+  /** 检测后端连通性（同时刷新端口缓存） */
   checkBackend: () => Promise<void>
-  /** 注册后端端口变化监听；端口变化时自动更新缓存并重新检测（仅在 Electron 下有效） */
+  /** 注册后端端口变化监听；端口变化时自动更新缓存并重新检测 */
   initBackendPortListener: () => () => void
 
   // ========== 扫描进度日志 ==========

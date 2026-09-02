@@ -4,7 +4,7 @@
 
 **Quality Inspect** 是一款基于 AI 大模型的桌面端代码质量审查工具。通过两阶段智能扫描（AI 文件分诊 + 逐文件深度分析），自动发现前端（React / Vue / Angular / Svelte / 小程序）与后端（Go / Python / Java / Rust / PHP 等）项目中的规范问题、潜在缺陷、安全隐患和性能瓶颈。
 
-> 🖥️ Electron + React + Go + SQLite | AI 多模型支持 | 67 条内置规则 | 全栈覆盖
+> 🖥️ Tauri 2 + React + Go + SQLite | AI 多模型支持 | 67 条内置规则 | 全栈覆盖
 
 ---
 
@@ -21,7 +21,7 @@
 - **多格式报告导出** — 支持 HTML / JSON / Markdown / SARIF 四种格式，可接入 CI/CD 流程
 - **检查方案管理** — 保存和切换不同的规则组合方案（安全审计、上线前检查、重构评估等），一键复用
 - **暗色模式** — 浅色 / 深色 / 跟随系统，三档切换
-- **跨平台桌面应用** — Windows (NSIS) / macOS Intel (DMG) / macOS Apple Silicon (DMG)，Electron 原生体验
+- **跨平台桌面应用** — Windows (NSIS) / macOS Intel (DMG) / macOS Apple Silicon (DMG)，Rust 原生体验
 
 ---
 
@@ -44,11 +44,11 @@
 
 | 层 | 技术 |
 |---|---|
-| 桌面框架 | Electron 31 |
+| 桌面框架 | Tauri 2（Rust） |
 | 前端 | React 18 + TypeScript + Tailwind CSS + Recharts + Zustand |
 | 后端 | Go 1.23 + SQLite（纯 Go，无 CGO） |
 | AI | OpenAI 兼容协议（DeepSeek / GLM / OpenAI / 自定义） |
-| 打包 | electron-builder |
+| 打包 | Tauri bundler |
 
 ---
 
@@ -56,7 +56,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│                     Electron Shell                        │
+│                      Tauri Shell                          │
 │  ┌─────────────────────┐  ┌────────────────────────────┐ │
 │  │   React 前端          │  │   Go 后端服务 (:9527)      │ │
 │  │   (Vite + TS)        │◄─┤                            │ │
@@ -91,8 +91,9 @@
 git clone https://github.com/quality-inspect/quality-inspect.git
 cd quality-inspect
 
-# 根目录依赖（Electron + electron-builder）
+# 根目录依赖（Tauri CLI 需另行安装）
 npm install
+cargo install tauri-cli --version '^2' --locked
 
 # 前端依赖
 cd frontend && npm install && cd ..
@@ -113,10 +114,10 @@ npm run dev
 ### 启动桌面应用（开发模式）
 
 ```bash
-npm run electron:dev
+npm run tauri:dev
 ```
 
-这会同时启动 Go 后端、Vite 前端开发服务器和 Electron 窗口。
+这会同时启动 Go 后端、Vite 前端开发服务器和 Tauri 窗口。
 
 ---
 
@@ -161,9 +162,10 @@ npm run electron:dev
 
 ```
 quality-inspect/
-├── electron/                     # Electron 主进程
-│   ├── main.cjs                  #   窗口管理、后端生命周期
-│   └── preload.cjs               #   安全的 IPC 桥接（文件/系统 API）
+├── src-tauri/                    # Tauri Rust 桌面壳
+│   ├── src/main.rs               #   窗口管理、Go 后端生命周期
+│   ├── tauri.conf.json           #   桌面窗口与资源配置
+│   └── Cargo.toml                #   Rust 依赖
 ├── frontend/                     # React 前端
 │   └── src/
 │       ├── components/
@@ -205,15 +207,13 @@ quality-inspect/
 npm run build:frontend
 
 # 构建 Go 后端
-npm run build:backend              # Windows
-npm run build:backend:mac          # macOS（交叉编译 Intel）
+npm run build:backend
 
-# 生成应用图标
+# 生成应用图标（打包前会自动执行）
 npm run generate:icons
 
-# 打包桌面应用
-npm run build:win                  # → dist-electron/*.exe (NSIS)
-npm run build:mac                  # → dist-electron/*.dmg
+# 打包桌面应用（Windows → NSIS .exe，macOS → .dmg）
+npm run tauri:build
 ```
 
 ### CI 自动构建矩阵

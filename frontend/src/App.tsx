@@ -11,6 +11,7 @@ import QualityPage from './components/quality/QualityPage'
 import ReportsPage from './components/reports/ReportsPage'
 import SettingsPage from './components/settings/SettingsPage'
 import { WifiOff, RefreshCw, Minus, Square, X } from 'lucide-react'
+import { getDesktopAPI } from './types/desktop'
 
 // ---- 后端断连提示 ----
 
@@ -42,17 +43,10 @@ function TitleBar() {
   const [maximized, setMaximized] = useState(false)
   const [isMac, setIsMac] = useState(false)
 
-  // 检测 Electron 环境：只有 frame: false 模式下才显示自定义标题栏
-  const api = (typeof window !== 'undefined' ? (window as any).electronAPI : null) as {
-    minimizeWindow?: () => void
-    maximizeWindow?: () => void
-    closeWindow?: () => void
-    isMaximized?: () => Promise<boolean>
-    onMaximizedChanged?: (cb: (v: boolean) => void) => () => void
-    getPlatform?: () => string
-  } | null
+  // 检测桌面环境：只有 frame: false 模式下才显示自定义标题栏
+  const api = getDesktopAPI()
 
-  const inElectron = !!(api?.minimizeWindow)
+  const inDesktop = !!(api?.minimizeWindow)
 
   useEffect(() => {
     if (api?.getPlatform) {
@@ -74,12 +68,11 @@ function TitleBar() {
   const toggleMax = useCallback(() => api?.maximizeWindow?.(), [api])
   const closeWin = useCallback(() => api?.closeWindow?.(), [api])
 
-  // 非 Electron 环境不显示
-  if (!inElectron) return null
+  // 非桌面环境不显示
+  if (!inDesktop) return null
 
   // ============================================================
   // macOS 布局：原生红绿灯按钮在左，标题居中，无自定义按钮
-  // （红绿灯由 Electron titleBarStyle: 'hidden' 提供）
   // ============================================================
   if (isMac) {
     return (
@@ -184,7 +177,7 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen overflow-hidden">
-      {/* 自定义标题栏（Electron 环境） / 浏览器环境不显示 */}
+      {/* 自定义标题栏（桌面环境） / 浏览器环境不显示 */}
       <TitleBar />
       <Banner />
       <Layout>

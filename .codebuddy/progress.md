@@ -37,3 +37,22 @@
 - 增加打包前源产物校验，以及 Windows 打包后 `resources/backend/qcheck-server.exe` 校验。
 - `.github/workflows/build.yml` 静态检查无错误。
 - 本地 Windows/macOS 构建脚本和 Electron 运行时路径均未修改；等待下一次 Actions 构建产物做最终安装验证。
+
+## Session 2026-08-xx：Electron -> Tauri Rust 壳迁移
+
+### 进行中
+- 已创建 `master-rust` 分支。
+- 已新增 `src-tauri/` Rust/Tauri 2 工程骨架，并开始把前端从 Electron API 迁移到统一桌面 API。
+- Go 后端仍复用现有 HTTP 服务与数据库逻辑，不改业务功能。
+
+### 发现的问题
+- `cargo tauri` 在当前环境不可用，需要补安装 Tauri CLI 或用项目内脚本完成构建。
+- `npm run build:frontend` 目前在本机触发 `esbuild` 的 `spawn EPERM`，属于环境限制，未能完成本地验证。
+- 迁移 CI 的过程中，YAML 需要用文本校验而不是 JSON 解析；已识别并避免这种检查方式。
+
+### 新进展
+- 根 `package.json` 已去掉 Electron 作为默认打包路径，Tauri 成为主入口。
+- `package-lock.json` 已重新生成，Electron 构建依赖不再是根依赖目标。
+- `.github/workflows/build.yml` 已改为 Tauri bundle 方案，保留 Go 后端交叉编译。
+- 修正 Tauri macOS/Linux 后端输出名和 Rust 跨平台路径拼接。
+- Go backend、TypeScript、配置静态检查全部通过；仅当前沙箱缺少 `cargo tauri` 且 Vite 被 `spawn EPERM` 阻塞。

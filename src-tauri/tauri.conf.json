@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Quality Inspect",
+  "version": "1.0.0",
+  "identifier": "com.qcheck.app",
+  "build": {
+    "beforeDevCommand": "npm run dev:frontend",
+    "beforeBuildCommand": "npm run build:frontend && npm run build:backend",
+    "devUrl": "http://127.0.0.1:5173",
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Quality Inspect - 代码质量检测",
+        "width": 1200,
+        "height": 700,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "decorations": false,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "../frontend/src/assets/images/logo.png",
+      "../frontend/src/assets/images/logo.ico",
+      "../frontend/src/assets/images/logo.icns"
+    ],
+    "resources": [
+      "../dist-backend/qcheck-server*",
+      "../dist-backend/quality-inspect.db.template",
+      "../frontend/dist"
+    ]
+  },
+  "plugins": {
+    "dialog": null
+  }
+}

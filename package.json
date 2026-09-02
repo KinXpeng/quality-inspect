@@ -3,88 +3,25 @@
   "version": "1.0.0",
   "description": "Quality Inspect - Code Quality Inspector",
   "author": "Quality Inspect Team",
-  "main": "electron/main.cjs",
+  "main": "src-tauri/src/main.rs",
   "scripts": {
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
     "dev:frontend": "cd frontend && npm run dev",
     "dev:backend": "cd backend && go run main.go",
     "build:frontend": "cd frontend && npm run build",
-    "build:backend": "cd backend && go build -o ../dist-backend/qcheck-server.exe . && node ../scripts/copy-template.js",
-    "build:backend:mac": "node scripts/build-backend.js",
-    "build:backend:mac:arm64": "node scripts/build-backend.js arm64",
-    "build:backend:mac:x64": "node scripts/build-backend.js amd64",
-    "build": "npm run build:frontend && npm run build:backend",
+    "build:backend": "node scripts/build-backend-tauri.js",
+    "dev:tauri:frontend": "npm run dev:frontend",
     "generate:icons": "node scripts/generate-icons.js",
-    "prebuild:win": "node scripts/clean-before-build.js",
-    "build:win": "npm run build && npm run generate:icons && npx electron-builder --win",
-    "prebuild:mac": "node scripts/clean-before-build.js",
-    "build:mac": "npm run build:frontend && npm run build:backend:mac:arm64 && npm run generate:icons && npx electron-builder --mac --arm64",
-    "build:mac:x64": "npm run build:frontend && npm run build:backend:mac:x64 && npm run generate:icons && npx electron-builder --mac --x64",
-    "build:all": "npm run build:mac && npm run build:mac:x64",
-    "electron:dev": "concurrently --kill-others-on-fail \"npm run dev:backend\" \"npm run dev:frontend\" \"node scripts/dev-electron.js\"",
-    "electron:prod": "npm run build && cross-env NODE_ENV=production npx electron .",
+    "tauri:dev": "concurrently \"npm run dev:backend\" \"cargo tauri dev\"",
+    "tauri:build": "cargo tauri build",
+    "build": "npm run build:frontend && npm run build:backend",
     "preview": "npm run dev"
   },
   "devDependencies": {
     "concurrently": "^8.2.2",
-    "cross-env": "^10.1.0",
-    "electron": "^31.7.7",
-    "electron-builder": "^24.13.3",
     "jimp": "^1.6.1",
     "to-ico": "^1.1.5",
     "wait-on": "^7.2.0"
-  },
-  "build": {
-    "appId": "com.qcheck.app",
-    "productName": "Quality Inspect",
-    "afterPack": "scripts/after-sign.js",
-    "directories": {
-      "output": "dist-electron/release"
-    },
-    "files": [
-      "electron/**/*",
-      "frontend/dist/**/*",
-      "dist-backend/**/*"
-    ],
-    "extraResources": [
-      {
-        "from": "dist-backend/",
-        "to": "backend/",
-        "filter": [
-          "qcheck-server*",
-          "quality-inspect.db.template"
-        ]
-      },
-      {
-        "from": "frontend/dist/",
-        "to": "dist/",
-        "filter": [
-          "**/*"
-        ]
-      },
-      {
-        "from": "frontend/src/assets/images/logo.png",
-        "to": "logo.png"
-      },
-      {
-        "from": "frontend/src/assets/images/logo.ico",
-        "to": "logo.ico"
-      }
-    ],
-    "mac": {
-      "category": "public.app-category.developer-tools",
-      "target": "dmg",
-      "icon": "frontend/src/assets/images/logo.icns"
-    },
-    "win": {
-      "target": "nsis",
-      "signAndEditExecutable": true,
-      "icon": "frontend/src/assets/images/logo.ico"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    }
   },
   "volta": {
     "node": "24.18.0"
