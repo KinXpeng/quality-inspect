@@ -13,8 +13,8 @@
 		"dev:tauri:frontend": "npm run dev:frontend",
 		"generate:icons": "node scripts/generate-icons.js",
 		"tauri:dev": "concurrently \"npm run dev:backend\" \"cargo tauri dev\"",
-		"tauri:build": "cargo tauri build",
-		"build": "npm run build:frontend && npm run build:backend",
+		"tauri:build": "node scripts/build-tauri.js",
+		"build": "node scripts/build-tauri.js",
 		"preview": "npm run dev"
 	},
 	"devDependencies": {
@@ -22,6 +22,9 @@
 		"jimp": "^1.6.1",
 		"to-ico": "^1.1.5",
 		"wait-on": "^7.2.0"
+	},
+	"engines": {
+		"node": ">=20"
 	},
 	"volta": {
 		"node": "24.18.0"

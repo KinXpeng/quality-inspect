@@ -9,7 +9,7 @@ export default defineConfig({
     strictPort: true, // 端口被占用时立即报错，避免桌面壳连错端口
     proxy: {
       '/api': {
-        target: 'http://localhost:9527',
+        target: 'http://127.0.0.1:9527',
         changeOrigin: true,
       },
     },

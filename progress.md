@@ -19,3 +19,17 @@
 - Inspected release artifacts and found that bundled resource locations do not match the paths used by `src-tauri/src/main.rs`.
 - Ran the existing release executable and captured exit code 101, validating the silent release startup failure.
 - Completed diagnosis without changing application source beyond the earlier migration work already present in the worktree.
+- User confirmed `npm run dev` works while the built EXE flashes and exits; started implementation of the production startup fixes.
+- Re-read all startup and build callers and selected the smallest fixes that preserve the existing Tauri/Go architecture.
+- Updated release resource lookup to match Tauri's staged `_up_` layout and remove stale port metadata before backend launch.
+- Replaced Go's probe/rebind sequence with a retained listener and added a focused occupied-port test.
+- Changed root build commands to perform platform-specific Tauri bundling and aligned the Vite backend proxy with IPv4.
+- `cargo check` passed after the Rust changes. Initial Go verification was blocked by a wrong relative path and sandboxed global cache; adjusted the next check accordingly.
+- Go formatting and the full backend test suite passed using a project-local build cache.
+- Full `npm run build` passed with Node 22 and produced the Windows NSIS installer without invoking WiX.
+- Started the rebuilt release executable. It remained running and spawned the packaged Go backend from the corrected resource path.
+- The initial launcher shell ended before the HTTP probe and its backend descendant was reclaimed; scheduled a persistent foreground launch instead of treating this tool artifact as an application regression.
+- Re-ran the release application and verified the packaged frontend and API both return HTTP 200.
+- Updated README output guidance and constrained CI bundles per platform so Windows no longer attempts MSI/WiX.
+- Cleaned up all release verification processes and confirmed development/backend ports are no longer listening.
+- Final `git diff --check` passed; the generated NSIS installer is approximately 14.7 MB.

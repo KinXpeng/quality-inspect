@@ -212,9 +212,15 @@ npm run build:backend
 # 生成应用图标（打包前会自动执行）
 npm run generate:icons
 
-# 打包桌面应用（Windows → NSIS .exe，macOS → .dmg）
+# 完整打包桌面应用（会自动构建前端和 Go 后端）
+npm run build
+
+# 等价命令
 npm run tauri:build
 ```
+
+Windows 安装包输出到 `src-tauri/target/release/bundle/nsis/`，请分发其中的 `*-setup.exe`；
+`src-tauri/target/release/quality-inspect.exe` 依赖同目录的 `_up_` 资源目录，不是单文件安装包。
 
 ### CI 自动构建矩阵
 

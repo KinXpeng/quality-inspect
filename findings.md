@@ -31,3 +31,17 @@
 - Because release builds use the Windows GUI subsystem, setup failure can make the executable exit without a visible console message, matching a 'double-click does nothing' report.
 - Launching the existing release executable produced exit code 101, confirming the release startup failure.
 - Windows bundle config uses `targets: "all"` while local/CI expectations are NSIS. This unnecessarily invokes WiX/MSI and explains the previously observed WiX download timeout before NSIS packaging completes.
+
+## Implementation decision
+- Keep Tauri's existing resource layout and update Rust to the observed stable `_up_/dist-backend` and `_up_/frontend/dist` paths; this is smaller than restructuring all bundle resource mappings.
+- Replace probe-then-close with a function that returns the live `net.Listener`, then serve on that listener. This fixes both the address mismatch and the bind race in one place.
+- Make root `npm run build` invoke platform-appropriate Tauri bundling. Tauri's `beforeBuildCommand` already owns frontend and backend compilation, so no duplicate build orchestration is needed.
+
+## Verification after fixes
+- `go test ./...` passes, including the occupied-port fallback test.
+- `cargo check` passes.
+- Root `npm run build` now runs frontend build, backend build, Rust release build, and NSIS packaging successfully.
+- The generated installer is `src-tauri/target/release/bundle/nsis/Quality Inspect_1.0.0_x64-setup.exe`.
+- The rebuilt raw release executable remained alive after startup and launched `_up_/dist-backend/qcheck-server.exe`; the previous exit-code-101 failure is fixed.
+- The first post-launch API probe was invalidated because the short-lived command runner reclaimed the console backend child after its shell exited. The app process remained alive, so a persistent-session launch is required for a valid end-to-end probe.
+- A subsequent release launch stayed alive with the packaged backend listening on `127.0.0.1:9527`; both `/` and `/api/rules/builtin` returned HTTP 200.

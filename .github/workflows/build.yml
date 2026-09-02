@@ -23,6 +23,7 @@ jobs:
             goarch: amd64
             goos: windows
             backend_binary: qcheck-server.exe
+            bundle_type: nsis
             artifact_name: quality-inspect-win-x64
             artifact_pattern: 'src-tauri/target/release/bundle/nsis/*.exe'
           - os: macos-latest
@@ -30,6 +31,7 @@ jobs:
             goarch: amd64
             goos: darwin
             backend_binary: qcheck-server
+            bundle_type: dmg
             artifact_name: quality-inspect-mac-x64
             artifact_pattern: 'src-tauri/target/release/bundle/dmg/*.dmg'
           - os: macos-latest
@@ -37,6 +39,7 @@ jobs:
             goarch: arm64
             goos: darwin
             backend_binary: qcheck-server
+            bundle_type: dmg
             artifact_name: quality-inspect-mac-arm64
             artifact_pattern: 'src-tauri/target/release/bundle/dmg/*.dmg'
     runs-on: ${{ matrix.os }}
@@ -100,7 +103,7 @@ jobs:
         run: cargo install tauri-cli --version '^2' --locked
 
       - name: Build Tauri bundle
-        run: cargo tauri build --target ${{ matrix.target }}
+        run: cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle_type }}
         working-directory: src-tauri
 
       - name: Upload artifact

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,32 +21,22 @@ import (
 )
 
 const (
-	defaultPort     = 9527
-	portProbeRange  = 20 // 端口被占用时，自动尝试后续最多 20 个端口
+	defaultPort    = 9527
+	portProbeRange = 20 // 端口被占用时，自动尝试后续最多 20 个端口
 )
 
-// findAvailablePort 尝试从 startPort 开始找一个可用的端口，最多尝试 portProbeRange 次。
-// 返回可用端口号；若都不可用则返回错误。
-func findAvailablePort(startPort int) (int, error) {
+// listenOnAvailablePort 从 startPort 开始绑定本机端口，并保持监听器直到 HTTP 服务接管。
+func listenOnAvailablePort(startPort int) (net.Listener, int, error) {
 	for i := 0; i < portProbeRange; i++ {
 		port := startPort + i
 		addr := fmt.Sprintf("127.0.0.1:%d", port)
 		listener, err := net.Listen("tcp", addr)
 		if err == nil {
-			// 拿到可用端口后立即关闭，让真正的 server 重新监听
-			_ = listener.Close()
-			return port, nil
+			return listener, port, nil
 		}
-		var sysErr *net.OpError
-		if errors.As(err, &sysErr) {
-			// 端口被占用是预期错误，继续尝试下一个
-			fmt.Printf("  ⚠️  端口 %d 被占用，尝试下一个...\n", port)
-			continue
-		}
-		// 其他错误也继续尝试
-		fmt.Printf("  ⚠️  端口 %d 探测失败: %v\n", port, err)
+		fmt.Printf("  ⚠️  端口 %d 不可用，尝试下一个: %v\n", port, err)
 	}
-	return 0, fmt.Errorf("在 %d-%d 范围内未找到可用端口", startPort, startPort+portProbeRange-1)
+	return nil, 0, fmt.Errorf("在 %d-%d 范围内未找到可用端口", startPort, startPort+portProbeRange-1)
 }
 
 // writePortFile 把实际使用的端口号写入 .backend-port 文件，供桌面壳读取。
@@ -152,10 +141,11 @@ func main() {
 	}
 
 	// 自动寻找可用端口：先尝试用户指定的端口，被占用就 +1 继续
-	actualPort, err := findAvailablePort(port)
+	listener, actualPort, err := listenOnAvailablePort(port)
 	if err != nil {
 		log.Fatalf("❌ %v", err)
 	}
+	defer listener.Close()
 	if actualPort != port {
 		fmt.Printf("  ✅ 已自动切换到可用端口: %d (原 %d 被占用)\n", actualPort, port)
 	}
@@ -164,7 +154,7 @@ func main() {
 	writePortFile(actualPort)
 
 	server := &http.Server{
-		Addr:        fmt.Sprintf(":%d", actualPort),
+		Addr:        listener.Addr().String(),
 		Handler:     handler,
 		ReadTimeout: 30 * time.Second,
 		// WriteTimeout must accommodate the longest scan: AI triage (60s) +
@@ -200,7 +190,7 @@ func main() {
 		fmt.Printf("  ╚══════════════════════════════════════════╝\n")
 		fmt.Printf("\n")
 
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Server failed to start: %v", err)
 		}
 	}()

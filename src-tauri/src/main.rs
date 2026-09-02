@@ -16,6 +16,8 @@ fn backend_path(app: &AppHandle) -> PathBuf {
         path
     } else {
         let mut path = app.path().resource_dir().expect("resource directory unavailable");
+        path.push("_up_");
+        path.push("dist-backend");
         path.push(if cfg!(target_os = "windows") { "qcheck-server.exe" } else { "qcheck-server" });
         path
     }
@@ -52,14 +54,21 @@ fn start_backend(app: &AppHandle) -> Result<Child, String> {
     let frontend_dir = if cfg!(debug_assertions) {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("frontend").join("dist")
     } else {
-        app.path().resource_dir().map_err(|e| e.to_string())?.join("dist")
+        app.path()
+            .resource_dir()
+            .map_err(|e| e.to_string())?
+            .join("_up_")
+            .join("frontend")
+            .join("dist")
     };
-    fs::create_dir_all(data_dir(app)).map_err(|e| e.to_string())?;
+    let data_dir = data_dir(app);
+    fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(data_dir.join(".backend-port"));
 
     Command::new(executable)
         .args(["-port", "9527", "-serve", "-frontend-dir"])
         .arg(frontend_dir)
-        .env("QUALITY_INSPECT_DATA_DIR", data_dir(app))
+        .env("QUALITY_INSPECT_DATA_DIR", data_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
