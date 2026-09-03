@@ -149,7 +149,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// CORS: in production (serve mode) restrict to localhost; in dev allow all for convenience.
 	if r.production {
 		origin := req.Header.Get("Origin")
-		if origin == "" || strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "http://localhost") {
+		if origin == "" ||
+			strings.HasPrefix(origin, "http://127.0.0.1") ||
+			strings.HasPrefix(origin, "http://localhost") ||
+			strings.HasPrefix(origin, "tauri://localhost") ||
+			strings.HasPrefix(origin, "http://tauri.localhost") {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 		}
 	} else {

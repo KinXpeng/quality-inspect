@@ -164,15 +164,26 @@ export default function App() {
 
   useEffect(() => {
     initTheme()
+    let cancelled = false
+    const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
     const init = async () => {
-      await checkBackend()
+      for (let i = 0; i < 20 && !cancelled; i++) {
+        await checkBackend()
+        if (useStore.getState().backendOnline) break
+        await sleep(250)
+      }
+      if (cancelled || !useStore.getState().backendOnline) return
       await loadBuiltinRules()
       loadMdRules()
     }
-    init()
+    void init()
     // 监听后端端口变化（9527 被占用时可能自动切换到其他端口），
     // 返回的卸载函数用于组件卸载时移除 IPC 监听
-    return initBackendPortListener()
+    const cleanup = initBackendPortListener()
+    return () => {
+      cancelled = true
+      cleanup()
+    }
   }, [])
 
   return (

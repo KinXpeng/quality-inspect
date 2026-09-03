@@ -1,7 +1,6 @@
 // 主题 / UI 切片 — 暗色模式、侧边栏和后端连通性管理
 import type { AppState } from './types'
 import * as api from '../services/api'
-import { getDesktopAPI } from '../types/desktop'
 
 /** 根据主题设置判断当前是否为暗色模式 */
 function resolveDark(theme: 'light' | 'dark' | 'system'): boolean {
@@ -33,11 +32,6 @@ function readStoredTheme(): 'light' | 'dark' | 'system' {
 const PORT_PROBE_START = 9527
 const PORT_PROBE_RANGE = 20
 
-/** 获取桌面 API（浏览器环境下为 null） */
-function getDesktop(): ReturnType<typeof getDesktopAPI> {
-  return getDesktopAPI()
-}
-
 /** 写入后端端口缓存并刷新 API baseUrl（清理 BASE_URL 缓存） */
 function setBackendPort(port: number) {
   (window as any).__BACKEND_PORT__ = port
@@ -46,24 +40,11 @@ function setBackendPort(port: number) {
 
 /**
  * 探测后端可用端口：
- * 1. 优先用桌面 API 提供的实际端口（`getBackendPort`）
- * 2. 若不可用，则按 9527~9546 顺序探测哪个端口能响应 /api/rules/builtin
+ * 按 9527~9546 顺序探测哪个端口能响应 /api/rules/builtin。
  * 返回探测到的端口，失败返回 null。
  */
 async function probeBackendPort(): Promise<number | null> {
-  const desktop = getDesktop()
-  if (desktop?.getBackendPort) {
-    try {
-      const port = await desktop.getBackendPort()
-      if (port && typeof port === 'number' && port > 0 && port < 65536) {
-        return port
-      }
-    } catch (e) {
-      console.warn('[Quality Inspect] Failed to get backend port from desktop shell:', e)
-    }
-  }
-
-  // 兜底：浏览器环境或 IPC 不可用/异常时，按范围探测
+  // 浏览器环境或桌面 IPC 不可用时，按范围探测
   for (let i = 0; i < PORT_PROBE_RANGE; i++) {
     const port = PORT_PROBE_START + i
     try {
